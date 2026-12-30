@@ -26,23 +26,30 @@ async function feeds(channel, key, query) {
     return data.feeds;
 }
 
+// 7 天份的查詢會晚 30 秒以上才出現新紀錄，所以另外查最近幾筆，再依編號合併
+export function mergeFeeds(history, recent) {
+    return [...new Map([...history, ...recent].map(f => [f.entry_id, f])).values()].sort((a, b) => a.entry_id - b.entry_id);
+}
+
 // 同一個執行個體內共用結果，很多人同時看也不會一直打 ThingSpeak
 let memo = { at: 0, value: null };
 export const clearMemo = () => { memo = { at: 0, value: null }; };
-function readState(env, maxAge) {
+async function readState(env, maxAge) {
     if (memo.value && Date.now() - memo.at < maxAge) return memo.value;
-    const value = Promise.all([
+    const at = Date.now();
+    const [history, recent, control] = await Promise.all([
         feeds(env.CHANNEL_ID, env.THINGSPEAK_KEY, 'days=7&results=8000'),
+        feeds(env.CHANNEL_ID, env.THINGSPEAK_KEY, 'results=30'),
         feeds(env.CONTROL_CHANNEL_ID, env.CONTROL_READ_KEY, 'results=100'),
-    ]).then(([main, control]) => {
-        const all = toEvents(main), reports = all.filter(e => e.event === 10).map(readReport);
-        const sent = control.map(f => String(f.field1 ?? '').match(/^\d+,S,([\d,]+)/)?.[1]).filter(Boolean).reverse();
-        const last = reports.at(-1) ?? null;
-        return { events: all.filter(e => e.event !== 10), seen: all.filter(e => e.event !== 9).at(-1)?.at ?? null,
-            config: resolveConfig(last, sent), replies: reports.filter(r => r.id > 0).slice(-20).map(({ id, code, done }) => ({ id, code, done })) };
-    });
-    memo = { at: Date.now(), value };
-    value.catch(() => { if (memo.value === value) clearMemo(); });
+    ]);
+    // 很久沒開機時，最近幾筆可能早於 7 天，不列入
+    const week = at - 7 * 86400000;
+    const all = toEvents(mergeFeeds(history, recent.filter(f => Date.parse(f.created_at) >= week)));
+    const reports = all.filter(e => e.event === 10).map(readReport);
+    const sent = control.map(f => String(f.field1 ?? '').match(/^\d+,S,([\d,]+)/)?.[1]).filter(Boolean).reverse();
+    const value = { events: all.filter(e => e.event !== 10), seen: all.filter(e => e.event !== 9).at(-1)?.at ?? null,
+        config: resolveConfig(reports.at(-1) ?? null, sent), replies: reports.filter(r => r.id > 0).slice(-20).map(({ id, code, done }) => ({ id, code, done })) };
+    if (at >= memo.at) memo = { at, value };
     return value;
 }
 

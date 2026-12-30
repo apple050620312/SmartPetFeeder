@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { describe, summarize, ago } from '../web/public/model.js';
-import worker, { clearMemo, toCommand, toEvents } from '../web/worker.js';
+import worker, { clearMemo, mergeFeeds, toCommand, toEvents } from '../web/worker.js';
 import { seal, tag } from '../web/auth.js';
 import { FIELDS, checksum, defaults, fromText, invalid, readReport, resolveConfig, toText } from '../web/public/config.js';
 import { readFileSync } from 'node:fs';
@@ -84,6 +84,11 @@ test('由回報與檢查碼還原完整設定', () => {
     assert.deepEqual(resolveConfig(report, sent), { ...c, paused: 1, exact: true });
     assert.equal(resolveConfig(report, []).exact, false); assert.equal(resolveConfig(null, sent), null);
 });
+test('7 天份的資料還沒更新時，仍看得到最近的回覆', () => {
+    const history = [{ entry_id: 1 }, { entry_id: 2 }], recent = [{ entry_id: 2 }, { entry_id: 3 }];
+    assert.deepEqual(mergeFeeds(history, recent).map(f => f.entry_id), [1, 2, 3]);
+    assert.deepEqual(mergeFeeds([], recent).length, 2); assert.deepEqual(mergeFeeds(history, []).length, 2);
+});
 test('指令內容轉換與檢查', () => {
     assert.deepEqual(['feed', 'test', 'refresh', 'restart'].map(type => toCommand({ type })), ['F', 'T', 'U', 'R']);
     assert.equal(toCommand({ type: 'feed', force: true }), 'F,1'); assert.equal(toCommand({ type: 'angle', angle: 90 }), 'A,90');
@@ -103,7 +108,8 @@ test('後端：權限、登入、指令與錯誤處理，不洩漏金鑰', async
     globalThis.fetch = async (u, init) => {
         if (broken) throw new Error('連線失敗');
         if (String(u).endsWith('/update')) { wrote.push(new URLSearchParams(init.body).get('field1')); return new Response(answer); }
-        return Response.json({ feeds: String(u).includes('/channels/1/') ? [{ entry_id: 1, created_at: '2026-12-30T04:00:00Z', field1: '2', field2: '10', field3: '4801080', field4: '99999999', field5: '55', field6: '20', field7: '0', field8: String(checksum(text)) }] : [{ entry_id: 1, field1: seal(`55,S,${text}`, '0011223344556677') }] });
+        if (String(u).includes('/channels/1/') && String(u).includes('days=7')) return Response.json({ feeds: [] });  // 模擬還沒更新
+        return Response.json({ feeds: String(u).includes('/channels/1/') ? [{ entry_id: 1, created_at: new Date().toISOString(), field1: '2', field2: '10', field3: '4801080', field4: '99999999', field5: '55', field6: '20', field7: '0', field8: String(checksum(text)) }] : [{ entry_id: 1, field1: seal(`55,S,${text}`, '0011223344556677') }] });
     };
     try {
         clearMemo();
