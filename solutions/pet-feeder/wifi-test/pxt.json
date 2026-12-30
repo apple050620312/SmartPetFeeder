@@ -1,0 +1,13 @@
+{
+    "name": "wifi-test",
+    "description": "KSB039 Wi-Fi、校時與上傳測試",
+    "dependencies": {
+        "core": "*"
+    },
+    "files": [
+        "secrets.ts",
+        "wifi.ts",
+        "main.ts"
+    ],
+    "preferredEditor": "tsprj"
+}
