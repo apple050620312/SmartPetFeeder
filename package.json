@@ -1,0 +1,8 @@
+{
+  "name": "microbit-iot",
+  "private": true,
+  "description": "依目標與現有材料產出 micro:bit IoT 成品",
+  "devDependencies": {
+    "makecode": "1.3.6"
+  }
+}

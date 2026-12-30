@@ -1,0 +1,6 @@
+node_modules/
+built/
+pxt_modules/
+# Wi-Fi 密碼、API 金鑰等
+secrets.ts
+.env
