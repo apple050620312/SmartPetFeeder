@@ -1,0 +1,14 @@
+{
+    "name": "pet-feeder",
+    "description": "智慧寵物定時定量餵食器",
+    "dependencies": {
+        "core": "*",
+        "settings": "*"
+    },
+    "files": [
+        "planner.ts",
+        "clock.ts",
+        "main.ts"
+    ],
+    "preferredEditor": "tsprj"
+}
