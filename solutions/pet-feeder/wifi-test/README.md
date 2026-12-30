@@ -10,6 +10,8 @@
 2. Field 1 填 `minute`，Field 2 填 `temperature`，Field 3 填 `light`，勾選後存檔。
 3. 到 **API Keys** 頁籤，複製 **Write API Key**。
 
+模組的官方指令使用未加密的 HTTP，同一個網路上的人可能看到這組 Key，並寫入假資料。因此請開一個專用的 Channel，只用 **Write API Key**，不要填帳號密碼或其他 Key。專題結束或懷疑外洩時，在 API Keys 頁籤重新產生一組。
+
 ## 燒錄
 
 1. 複製 `secrets.example.ts` 成 `secrets.ts`，填入 Wi-Fi 名稱、密碼和 Write API Key。
