@@ -1,4 +1,12 @@
-# micro:bit IoT
+# 智慧寵物定時定量餵食器
+
+用 micro:bit V2 和 KSB039 做的餵食器：上網校時、定時定量出料，並把紀錄傳到 ThingSpeak。上蓋沒關、食碗不在、沒有飼料或機身被抓扒時不出料。
+
+接線、燒錄、操作與測試結果都在 [`solutions/pet-feeder/`](solutions/pet-feeder/)。
+
+![接線圖](solutions/pet-feeder/wiring.svg)
+
+## 這個專案怎麼運作
 
 你給目標和材料，agent 給整套方案：接線、程式碼、可燒錄的 HEX、組裝與測試步驟。
 
