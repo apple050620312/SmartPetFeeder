@@ -12,7 +12,7 @@ const bcd = n => Math.floor(n / 10) * 16 + n % 10;
 
 function boot({ rtc = null, store = {}, tick = 0 } = {}) {
     const b = {
-        t: tick, level: { P1: 0, P2: 0, P8: 1, P16: 0 }, pull: {}, accel: 1023, rtc, store,
+        t: tick, level: { P1: 0, P2: 0, P8: 0, P16: 0 }, pull: {}, accel: 1023, rtc, store,
         logs: [], servo: [], opened: 0, screen: '', on: {}, hook: null,
     };
     let frame, reg = 0;
@@ -136,11 +136,11 @@ test('出料中途一直沒有食碗就停止，仍記為已餵', () => {
     b.hook = null; b.level.P1 = 0; b.press('A'); assert.equal(b.opened, 1);
 });
 
-test('機身受撞擊時暫停，穩定後才餵', () => {
-    for (const hit of [b => { b.accel = 2000; }, b => { b.level.P8 = 0; }]) {
+test('機身受撞擊或被觸摸時暫停，穩定後才餵', () => {
+    for (const hit of [b => { b.accel = 2000; }, b => { b.level.P8 = 1; }]) {
         const b = boot(); b.setTime(7, 59); b.run(30000); hit(b); b.run(MIN);
         assert.equal(b.opened, 0); assert.equal(b.screen, 'K');
-        b.accel = 1023; b.level.P8 = 1; b.run(20000); assert.equal(b.opened, 2);
+        b.accel = 1023; b.level.P8 = 0; b.run(20000); assert.equal(b.opened, 2);
     }
 });
 
@@ -190,6 +190,6 @@ test('日期換算正確', () => {
     }
 });
 
-test('所有輸入都啟用上拉，斷線時視為異常', () => {
-    assert.deepEqual(boot().pull, { P1: 'PullUp', P2: 'PullUp', P8: 'PullUp', P16: 'PullUp' });
+test('斷線時：三個必要條件視為異常，觸摸視為沒碰到', () => {
+    assert.deepEqual(boot().pull, { P1: 'PullUp', P2: 'PullUp', P8: 'PullDown', P16: 'PullUp' });
 });

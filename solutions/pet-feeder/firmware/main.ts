@@ -13,7 +13,7 @@ const OPEN_MS = 500              // 每次開閘時間
 const CLOSE_MS = 450             // 每次關閘後的等待時間
 const DEFAULT_PULSES = 2         // 每餐開閘次數，可在機器上修改
 const KNOCK_MG = 500             // 撞擊靈敏度，越小越敏感
-const KNOCK_HOLD_MS = 3000       // 被撞後要穩定多久才出料
+const KNOCK_HOLD_MS = 3000       // 被碰撞或抓扒後，要穩定多久才出料
 const WAIT_SAFE_MS = 10000       // 出料中途遇到異常，最多等多久
 
 // ---- 腳位，與 README 的接線表一致 ----
@@ -21,8 +21,8 @@ const PIN_SERVO = AnalogPin.P0
 const PIN_SERVO_OFF = DigitalPin.P0
 const PIN_BOWL = DigitalPin.P1   // 食碗壓住開關 = 0
 const PIN_FOOD = DigitalPin.P2   // 紅外線偵測到飼料 = 0
-const PIN_KNOCK = DigitalPin.P8  // 機身碰撞開關被壓下 = 0，可不接
-const PIN_LID = DigitalPin.P16   // 上蓋壓住開關 = 0
+const PIN_TOUCH = DigitalPin.P8  // 觸摸模組被碰到 = 1，可不接
+const PIN_LID = DigitalPin.P16   // 上蓋磁鐵靠近磁簧開關 = 0
 
 const plan = new Planner.Plan(MEALS, GRACE_MINUTES, MIN_GAP_MINUTES)
 let pulses = DEFAULT_PULSES
@@ -80,7 +80,7 @@ function closeGate() {
 function unsafe(): string {
     if (pins.digitalReadPin(PIN_LID) != 0) return "L"
     if (pins.digitalReadPin(PIN_BOWL) != 0) return "B"
-    if (pins.digitalReadPin(PIN_KNOCK) == 0) knockAt = input.runningTime()
+    if (pins.digitalReadPin(PIN_TOUCH) == 1) knockAt = input.runningTime()
     if (Math.abs(input.runningTime() - knockAt) < KNOCK_HOLD_MS) return "K"
     return ""
 }
@@ -244,7 +244,7 @@ function runSchedule() {
 pins.setAudioPinEnabled(false)  // V2 的聲音預設也會送到 P0，會干擾伺服馬達
 pins.setPull(PIN_BOWL, PinPullMode.PullUp)
 pins.setPull(PIN_FOOD, PinPullMode.PullUp)
-pins.setPull(PIN_KNOCK, PinPullMode.PullUp)
+pins.setPull(PIN_TOUCH, PinPullMode.PullDown)
 pins.setPull(PIN_LID, PinPullMode.PullUp)
 closeGate()
 

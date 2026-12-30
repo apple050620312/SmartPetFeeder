@@ -13,12 +13,16 @@ agent 從照片推測的品項放這裡，你確認後再移到上面。照片�
 
 | 品項 | 推測型號 | 推測依據 |
 | --- | --- | --- |
-| micro:bit 主板 ×1 | V2.00 | 100117，板面印 `V2 00` |
-| 麵包板擴充板 ×1 | DFRobot micro:Breadboard (V2.0) | 100031，有 5V、3V3、GND 插座 |
+| micro:bit 主板 ×1 | V2.00 | 100111、100117，板面印 `V2 00` |
+| 麵包板擴充板 ×1 | DFRobot micro:Breadboard (V2.0) | 100020、100031，有 5V、3V3、GND 插座 |
 | 物聯網擴充板 ×1 | KSRobot KSB039 Sensor Board V7，IOT 版 | 101318、101323，背面有 ESP-01F Wi-Fi 模組 |
 | 腳位轉接板 ×1 | SparkFun Micro Bit Breakout | 100501、100505 |
 | 麵包板 ×1 | 標準長型 | 100656 |
 | 紅外線避障模組 ×1 | KeyesIR，4 腳（EN、OUT、+、GND） | 100820 |
+| 磁簧開關模組 ×1 | keyes Digital Sensor，3 腳（GND、VCC、S） | 101139，手寫「磁簧開關」 |
+| 觸摸模組 ×1 | TTP223 電容式觸摸，3 腳（VCC、GND、OUT） | 101019，手寫「碰撞開關」，但板上是觸摸晶片，沒有機械彈片 |
+| Micro USB 線 ×1 | USB-A 對 Micro USB，扁線 | 101302 |
+| 電池盒 ×1 | 2×AAA（3V），附 micro:bit 用接頭 | 100423 |
 | 伺服馬達 ×1 | Micro Servo 9g A0090，白紅黑三線，附擺臂 | 100931 |
 | 按鈕 ×4 | 12 mm，藍、綠、黃、紅 | 100559 |
 | 滑動開關 ×1 | 3 腳 | 100559 |
