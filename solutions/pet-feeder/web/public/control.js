@@ -19,23 +19,34 @@ async function send(path, body) {
     return data;
 }
 
-export function createControl({ $, el, refresh }) {
+export function createControl({ $, el, svg, refresh }) {
     const form = $('settings');
+    const icon = name => { const s = svg('svg', { class: 'i', 'aria-hidden': 'true' }); s.append(svg('use', { href: `#i-${name}` })); return s; };
+    let hideTimer;
     let state = null, stale = true, pending = null, busy = false, dirty = false;
 
     function say(text, wait = false) {
+        clearTimeout(hideTimer);
         $('reply').textContent = text;
-        $('reply').classList.toggle('wait', wait);
+        $('toast').classList.toggle('wait', wait);
+        $('toast').hidden = !text;
+        // 完成的訊息過一會自動收起，需要選擇的留著
+        if (text && !wait) hideTimer = setTimeout(() => { if ($('force').hidden) $('toast').hidden = true; }, 9000);
     }
 
     function buttons() {
         const off = busy || Boolean(pending) || stale;
         for (const id of ['feed', 'test', 'refresh', 'restart', 'force']) $(id).disabled = off;
         $('pause').disabled = off || !state?.config;
-        $('pause').textContent = state?.config?.paused ? '恢復自動餵食' : '暫停自動餵食';
+        const paused = Boolean(state?.config?.paused);
+        $('pause').replaceChildren(icon(paused ? 'play' : 'pause'), el('span', '', paused ? '恢復自動餵食' : '暫停自動餵食'));
         for (const b of form.querySelectorAll('[data-try]')) b.disabled = off;
         $('apply').disabled = off || !(dirty || state?.config?.exact === false);
         $('undo').disabled = !dirty;
+        const unsure = state?.config?.exact === false;
+        $('savebar').hidden = !dirty && !unsure;
+        document.body.classList.toggle('editing', !$('savebar').hidden && !$('view-settings').hidden);
+        if (!$('form-error').classList.contains('bad')) $('form-error').textContent = dirty ? '有還沒套用的修改' : '部分設定無法確認，套用後會以這裡為準';
         $('add-meal').disabled = $('meals').children.length >= MAX_MEALS;
         for (const b of $('meals').querySelectorAll('button')) b.disabled = $('meals').children.length <= 1;
     }
@@ -82,7 +93,8 @@ export function createControl({ $, el, refresh }) {
     }
 
     function mealRow(m) {
-        const li = el('li'), input = el('input'), remove = el('button', '', '移除');
+        const li = el('li'), input = el('input'), remove = el('button', 'icon-only');
+        remove.append(icon('trash')); remove.setAttribute('aria-label', '移除這一餐');
         input.type = 'time'; input.required = true; input.value = hhmm(m);
         input.setAttribute('aria-label', '餵食時間');
         remove.type = 'button';
@@ -100,7 +112,7 @@ export function createControl({ $, el, refresh }) {
             else input.value = f.key === 'grams' ? c.grams / 10 : c[f.key];
         }
         dirty = false;
-        $('form-error').hidden = true;
+        problemText('');
         notes();
     }
 
@@ -122,9 +134,14 @@ export function createControl({ $, el, refresh }) {
         $('portion-note').textContent = c.grams > 0 && c.pulses > 0 ? `每餐約 ${Math.round(c.grams * c.pulses / 10)} 公克` : '先按「測試出料」，把碗裡的重量除以開閘次數，填進來就會換算公克';
     }
 
+    function problemText(text) {
+        $('form-error').classList.toggle('bad', Boolean(text));
+        if (text) $('form-error').textContent = text;
+    }
+
     function changed() {
         dirty = true;
-        $('form-error').hidden = true;
+        problemText('');
         notes();
         buttons();
     }
@@ -150,11 +167,12 @@ export function createControl({ $, el, refresh }) {
             await send('/api/login', { password: $('password').value });
             $('login').close();
             await refresh();
-            $('control').scrollIntoView({ block: 'start' });
         } catch (err) { $('login-error').textContent = err.message; $('login-error').hidden = false; $('password').select(); }
         submit.disabled = false;
     });
 
+    for (const b of document.querySelectorAll('[data-login]')) b.addEventListener('click', openLogin);
+    $('toast-close').addEventListener('click', () => { $('force').hidden = true; $('toast').hidden = true; });
     $('feed').addEventListener('click', () => command({ type: 'feed' }));
     $('force').addEventListener('click', () => command({ type: 'feed', force: true }));
     $('test').addEventListener('click', () => command({ type: 'test' }));
@@ -180,28 +198,24 @@ export function createControl({ $, el, refresh }) {
     form.addEventListener('submit', e => {
         e.preventDefault();
         const c = read(), problem = invalid(c);
-        $('form-error').textContent = problem;
-        $('form-error').hidden = !problem;
+        problemText(problem);
         if (!problem) command({ type: 'config', config: c });
     });
 
     return {
         update(next, isStale) {
             state = next; stale = isStale;
-            $('account').textContent = state.authed ? '登出' : '登入';
-            $('control').hidden = !state.authed;
+            $('account').replaceChildren(icon(state.authed ? 'logout' : 'user'), el('span', '', state.authed ? '登出' : '登入'));
+            $('home-actions').hidden = !state.authed; $('home-login').hidden = state.authed;
+            $('settings-login').hidden = state.authed;
+            form.hidden = !state.authed || !state.config;
+            $('settings-wait').hidden = !state.authed || Boolean(state.config) && !stale;
+            $('settings-wait').textContent = stale ? '餵食器離線，連上網路後才能套用設定。' : '等待餵食器回報設定。';
             if (!state.authed) { pending = null; buttons(); return; }
             settle();
-            form.hidden = !state.config;
             if (state.config && !dirty && !(pending && ['config', 'pause', 'resume'].includes(pending.kind))) {
                 if (!form.contains(document.activeElement)) fill(state.config);
             }
-            if (!pending && !busy) {
-                if (stale) say('餵食器離線，連上網路後才能控制');
-                else if (!state.config) say('等待餵食器回報設定，需要先燒錄新版程式');
-                else if ($('reply').textContent.startsWith('餵食器離線') || $('reply').textContent.startsWith('等待餵食器回報')) say('');
-            }
-            if (state.config?.exact === false && !dirty) { $('form-error').textContent = '餵食器上的部分設定無法確認，按「套用設定」就會以這裡為準'; $('form-error').hidden = false; }
             buttons();
         },
     };

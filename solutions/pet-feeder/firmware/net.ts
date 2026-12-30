@@ -3,6 +3,7 @@
 // 指令格式取自 kaise-ksrobot/pxt-ksrobot-iot（MIT）。指撥開關 4（P8）與 7（P15）要在 ON。
 namespace Net {
     const UPLOAD_GAP = 20000      // ThingSpeak 免費版至少間隔 15 秒
+    const LIVE_GAP = 1500         // 每個指令之間留給模組處理的時間
     const SYNC_EVERY = 3600000    // 每小時校時，同時確認網路還通
     const SYNC_RETRY = 30000
     const LINK_EVERY = 600000     // 每 10 分鐘重新訂閱，斷線時能自動恢復
@@ -20,6 +21,9 @@ namespace Net {
     let failures = 0
     let uploadAt = 0
     let queue: number[][] = []
+    let live: number[][] = []     // 等著直接送到網站的即時資料
+    let liveSeq = 0
+    let sentAt = 0
     let linkAt = 0
     let linked = false
     let commands: string[] = []
@@ -81,8 +85,17 @@ namespace Net {
     // 排入一筆八個欄位的資料。離線太久時丟掉最舊的
     export function push(fields: number[]) {
         if (THINGSPEAK_KEY == "" || WIFI_SSID == "") return
+        pushLive(fields)
         queue.push(fields)
         if (queue.length > 10) queue.shift()
+    }
+
+    // 直接送到網站，不受 ThingSpeak 的間隔限制。狀態只留最新一筆，離線時不排入
+    export function pushLive(fields: number[]) {
+        if (LIVE_URL == "" || CONTROL_SECRET.length != 16 || !online()) return
+        if (fields[1] == 0) live = live.filter(f => f[1] != 0)
+        live.push(fields)
+        if (live.length > 5) live.shift()
     }
 
     // 網頁正在等的回覆，排到最前面
@@ -96,12 +109,25 @@ namespace Net {
         return commands.length > 0 ? commands.shift() : ""
     }
 
-    function upload() {
-        const fields = queue.shift()
-        let s = "AT+ThingSpeak?host=http://api.thingspeak.com/update&api_key=" + THINGSPEAK_KEY
+    function send(url: string, key: string, fields: number[]) {
+        let s = "AT+ThingSpeak?host=" + url + "&api_key=" + key
         for (let i = 0; i < 8; i++) s += "&field" + (i + 1) + "=" + fields[i]
         serial.writeLine(s + "=")
+        sentAt = input.runningTime()
+    }
+
+    function upload() {
+        send("http://api.thingspeak.com/update", THINGSPEAK_KEY, queue.shift())
         uploadAt = input.runningTime()
+    }
+
+    // 格式和 ThingSpeak 相同，api_key 換成「編號.簽章」。編號只增不減，用來擋掉重送的舊資料
+    function sendLive() {
+        const fields = live.shift()
+        liveSeq = Math.max(liveSeq + 1, Clock.seconds())
+        let text = "s," + liveSeq
+        for (let i = 0; i < 8; i++) text += "," + fields[i]
+        send(LIVE_URL, liveSeq + "." + Auth.tag(text, CONTROL_SECRET), fields)
     }
 
     export function tick() {
@@ -133,7 +159,7 @@ namespace Net {
             go(Step.Retry)
         } else if (step == Step.Retry && waited >= 60000) {
             go(Step.PullUp)
-        } else if (step == Step.Ready) {
+        } else if (step == Step.Ready && Clock.since(sentAt) >= LIVE_GAP) {
             if (Clock.since(syncAt) >= (synced ? SYNC_EVERY : SYNC_RETRY)) {
                 gotTime = false
                 go(Step.Timing)
@@ -142,6 +168,8 @@ namespace Net {
                 serial.writeLine("AT+MQTT?host=mqtt3.thingspeak.com&port=1883&clientId=" + MQTT_ID
                     + "&username=" + MQTT_USER + "&password=" + MQTT_PASSWORD + "=")
                 go(Step.Linking)
+            } else if (live.length > 0) {
+                sendLive()
             } else if (queue.length > 0 && Clock.since(uploadAt) >= UPLOAD_GAP) {
                 upload()
             }
@@ -149,9 +177,11 @@ namespace Net {
             serial.writeLine("AT+MQTT_Subscribe?topic=channels/" + CONTROL_CHANNEL + "/subscribe/fields/field1=")
             linked = true
             linkAt = input.runningTime()
+            sentAt = linkAt
             go(Step.Ready)
         } else if (step == Step.Timing && (gotTime || waited >= 10000)) {
             serial.writeLine("AT+TCP_Close=")
+            sentAt = input.runningTime()
             synced = gotTime
             syncAt = input.runningTime()
             failures = gotTime ? 0 : failures + 1

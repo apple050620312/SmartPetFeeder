@@ -8,3 +8,4 @@ const MQTT_ID: string = ""
 const MQTT_USER: string = ""
 const MQTT_PASSWORD: string = ""
 const CONTROL_SECRET: string = ""   // 指令簽章的金鑰，16 個小寫十六進位字，要和網站的 CONTROL_SECRET 相同
+const LIVE_URL: string = ""         // 即時狀態的網址，例如 http://名稱.帳號.workers.dev/u。只能用 http，留空就只傳 ThingSpeak

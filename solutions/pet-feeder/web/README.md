@@ -2,14 +2,16 @@
 
 <https://petfeeder.sange.ge>
 
-顯示餵食器狀態、今日出料、近 7 天圖表和事件紀錄，每 15 秒更新。**任何人都能查看，輸入密碼登入後才能控制。**所有 Key 都留在後端，不會出現在網頁上。
+分成總覽、設定、紀錄、ThingSpeak 四頁。狀態由餵食器直接送來並即時更新，紀錄每 15 秒從 ThingSpeak 讀取一次。**任何人都能查看，輸入密碼登入後才能控制。**所有 Key 都留在後端，不會出現在網頁上。
 
 | 檔案 | 用途 |
 | --- | --- |
 | `worker.js` | 後端：讀取 ThingSpeak、檢查登入、送出指令 |
+| `live.js` | 快速通道：驗證餵食器送來的狀態，推給開著的網頁（Durable Object） |
 | `auth.js` | 指令簽章，要和 `../firmware/auth.ts` 一致 |
 | `public/control.js` | 控制按鈕、設定表單與登入 |
 | `public/config.js` | 設定的範圍與格式，要和 `../firmware/config.ts` 一致 |
+| `public/thingspeak.js` | ThingSpeak 頁的欄位小圖與原始資料 |
 | `public/model.js` | 狀態與紀錄整理 |
 | `public/preview.png` | 分享網址時的預覽圖 |
 | `wrangler.jsonc` | 佈署設定與 Channel ID |

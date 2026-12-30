@@ -28,6 +28,10 @@ namespace Clock {
         return minutes
     }
 
+    export function seconds(): number {
+        return minutes * 60 + Math.idiv(ms, 1000)
+    }
+
     export function isSet(): boolean {
         return valid
     }

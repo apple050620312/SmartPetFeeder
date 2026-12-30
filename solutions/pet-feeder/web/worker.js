@@ -1,9 +1,13 @@
 // 儀表板後端：讀取 ThingSpeak、驗證密碼、把網頁指令寫進控制 Channel。
 // 餵食器用 MQTT 訂閱控制 Channel，收到後執行並回報。所有 Key 都是 Worker secret。
 import { seal } from './auth.js';
+import { Live, verify } from './live.js';
 import { FIELDS, fromText, invalid, readReport, resolveConfig, toText } from './public/config.js';
 
+export { Live };
+
 const API = 'https://api.thingspeak.com';
+const PAGES = ['/settings', '/history', '/thingspeak'];
 const SESSION_DAYS = 30;
 const EPOCH = Date.UTC(2000, 0, 1) - 8 * 3600000;  // 指令編號：2000-01-01 起算的台灣時間秒數
 const encoder = new TextEncoder();
@@ -63,7 +67,23 @@ async function loadState(env, at) {
     const reports = all.filter(e => e.event === 10).map(readReport);
     const sent = control.map(f => String(f.field1 ?? '').match(/^\d+,S,([\d,]+)/)?.[1]).filter(Boolean).reverse();
     return { events: all.filter(e => e.event !== 10), seen: all.filter(e => e.event !== 9).at(-1)?.at ?? null,
-        config: resolveConfig(reports.at(-1) ?? null, sent), replies: reports.filter(r => r.id > 0).slice(-20).map(({ id, code, done }) => ({ id, code, done })) };
+        cloud: { channel: env.CHANNEL_ID, count: all.length, last: all.length ? { id: all.at(-1).id, at: all.at(-1).at } : null },
+        report: reports.at(-1) ?? null, sent, replies: reports.filter(r => r.id > 0).slice(-20).map(({ id, code, done }) => ({ id, code, done })) };
+}
+
+// 快速通道的資料。沒有設定或暫時故障時回傳 null，只用 ThingSpeak 也能運作
+const live = (env, path, init) => env.LIVE.get(env.LIVE.idFromName('feeder')).fetch(`https://live${path}`, init);
+async function readLive(env) {
+    try { return env.LIVE ? await (await live(env, '/')).json() : null; } catch (e) { console.error(e.message); return null; }
+}
+
+// ThingSpeak 會排隊，晚到的可能是較舊的內容，所以時間相近時以快速通道為準
+const LIVE_LEAD = 5 * 60000;
+export function combine({ events, seen, cloud, report, sent, replies }, quick) {
+    const fast = quick?.report ? readReport(quick.report) : null;
+    const latest = fast && (!report || fast.ms >= report.ms - LIVE_LEAD) ? fast : report;
+    const known = new Map([...replies, ...(quick?.replies ?? [])].map(r => [r.id, r]));
+    return { events, seen, cloud, live: quick?.status ?? null, config: resolveConfig(latest, [...(quick?.sent ?? []), ...sent]), replies: [...known.values()].slice(-20) };
 }
 
 const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -131,21 +151,42 @@ async function post(request, env, path) {
         if (entry === '0') return reply({ error: '指令間隔要 15 秒，請稍等再按一次' }, 429);
         if (!/^\d+$/.test(entry)) throw new Error(`寫入指令失敗 ${r.status}`);
         memo.at = 0;  // 下次讀取時重新查詢
+        if (env.LIVE && body.type === 'config') await live(env, '/sent', { method: 'POST', body: command.slice(2) }).catch(e => console.error(e.message));
         return reply({ id });
     }
     return reply({ error: 'not found' }, 404);
+}
+
+// 餵食器直接送來的資料。模組用 GET 或 POST 都接受，回應格式和 ThingSpeak 一樣是純文字
+async function receive(request, env, url) {
+    const params = new URLSearchParams(url.search);
+    if (request.method === 'POST') {
+        const text = await request.text();
+        if (text.length < 1000) for (const [k, v] of new URLSearchParams(text)) params.set(k, v);
+    }
+    const e = env.LIVE ? verify(params, env.CONTROL_SECRET, Date.now()) : null;
+    if (!e) return new Response('0', { status: 403 });
+    const r = await live(env, '/push', { method: 'POST', body: JSON.stringify(e) });
+    return new Response(r.ok ? '1' : '0', { status: r.ok ? 200 : 409 });
 }
 
 export default {
     async fetch(request, env) {
         const url = new URL(request.url);
         try {
+            if (url.pathname === '/u') return await receive(request, env, url);
             if (request.method === 'POST') return await post(request, env, url.pathname);
             if (request.method !== 'GET') return reply({ error: 'method not allowed' }, 405);
+            // 每一頁有自己的網址，內容都是同一份 index.html
+            if (PAGES.includes(url.pathname)) return await env.ASSETS.fetch(new URL('/', url));
+            if (url.pathname === '/api/live' && env.LIVE) {
+                if (request.headers.get('Upgrade') !== 'websocket') return reply({ error: '需要 WebSocket' }, 426);
+                return await live(env, '/watch', { headers: request.headers });
+            }
             if (url.pathname !== '/api/state') return reply({ error: 'not found' }, 404);
             const authed = await signedIn(request, env);
-            const state = await readState(env, authed && url.searchParams.has('wait') ? 2000 : 10000);
-            return reply({ ...state, authed });
+            const [state, quick] = await Promise.all([readState(env, authed && url.searchParams.has('wait') ? 2000 : 10000), readLive(env)]);
+            return reply({ ...combine(state, quick), authed });
         } catch (e) {
             console.error(e.message);
             return reply({ error: '暫時連不上 ThingSpeak' }, 502);

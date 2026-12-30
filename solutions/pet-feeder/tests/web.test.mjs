@@ -1,10 +1,12 @@
 // 儀表板的資料整理與後端。執行方式：node --test tests/web.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describe, summarize, ago } from '../web/public/model.js';
-import worker, { clearMemo, mergeFeeds, toCommand, toEvents } from '../web/worker.js';
+import { describe, summarize, ago, duration, nextMeal } from '../web/public/model.js';
+import { Live } from '../web/live.js';
+import worker, { clearMemo, combine, mergeFeeds, toCommand, toEvents } from '../web/worker.js';
 import { seal, tag } from '../web/auth.js';
 import { FIELDS, checksum, defaults, fromText, invalid, readReport, resolveConfig, toText } from '../web/public/config.js';
+import { COLUMNS, plot } from '../web/public/thingspeak.js';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
@@ -106,6 +108,47 @@ test('多人同時查看時只查一次，失敗後暫停幾秒再試', async ()
         assert.equal(await view(), 502); assert.equal(calls, 9);
         now += 4000; fail = false; assert.equal(await view(), 200); assert.equal(calls, 12);
     } finally { globalThis.fetch = realFetch; Date.now = realNow; clearMemo(); }
+});
+test('快速通道的狀態優先，中斷時改用 ThingSpeak', () => {
+    const iso = ms => new Date(NOW - ms).toISOString(), live = ms => ({ at: iso(ms), portions: 0, event: 0, lid: 0, bowl: 1, food: 1, knocks: 0, today: 0, temperature: 25 });
+    const old = [ev(iso(600e3), 0)], late = [ev(iso(5e3), 0)];
+    assert.equal(summarize(old, NOW, null, live(1000)).headline, '上蓋沒關好');
+    // 剛寫進 ThingSpeak 的可能是排隊中的舊狀態
+    assert.equal(summarize(late, NOW, null, live(20e3)).headline, '上蓋沒關好');
+    assert.equal(summarize(old, NOW, null, live(130e3)).stale, true);
+    // 快速通道壞掉，但 ThingSpeak 還有資料
+    const s = summarize([ev(iso(300e3), 0)], NOW, null, live(3600e3)); assert.equal(s.stale, false); assert.equal(s.headline, '準備好了');
+});
+test('快速通道的保存、推送與合併', async () => {
+    const store = new Map(), got = [], ctx = { storage: { get: async k => structuredClone(store.get(k)), put: async (k, v) => { store.set(k, structuredClone(v)); } }, getWebSockets: () => [{ send: x => got.push(JSON.parse(x)) }, { send() { throw new Error('離線'); } }] };
+    const text = toText({ ...defaults(), open: 95 }), post = (o, path, body) => o.fetch(new Request(`https://live${path}`, { method: 'POST', body }));
+    const status = { seq: 5, at: '2026-12-30T04:00:00Z', portions: 0, event: 0, lid: 1, bowl: 1, food: 1, knocks: 0, today: 0, temperature: 25 };
+    const report = { seq: 6, at: '2026-12-30T04:00:01Z', portions: 2, event: 10, lid: 4801080, bowl: 99999999, food: 55, knocks: 5, today: 0, temperature: checksum(text) };
+    let o = new Live(ctx); await post(o, '/sent', text); assert.equal((await post(o, '/push', JSON.stringify(status))).status, 200); await post(o, '/push', JSON.stringify(report));
+    assert.equal((await post(o, '/push', JSON.stringify(status))).status, 409); assert.equal(got.length, 2);
+    o = new Live(ctx); const quick = await (await o.fetch(new Request('https://live/'))).json();
+    assert.deepEqual(quick.replies, [{ id: 55, code: 5, done: 0 }]); assert.equal(quick.status.seq, 5);
+    const stale = { events: [], seen: null, report: readReport({ ...report, at: '2026-12-30T04:00:20Z', food: 0, temperature: 1 }), sent: [], replies: [{ id: 54, code: 0, done: 0 }] };
+    const m = combine(stale, quick); assert.equal(m.config.exact, true); assert.equal(m.config.open, 95); assert.deepEqual(m.replies.map(x => x.id), [54, 55]);
+    assert.equal(combine(stale, null).config.exact, false); assert.equal(combine({ ...stale, report: null }, null).config, null);
+});
+test('後端：沒有簽章的即時資料會拒絕', async () => {
+    const env = { LIVE: { idFromName: x => x, get: () => { throw new Error('不該執行到這裡'); } }, CONTROL_SECRET: '0011223344556677' };
+    for (const init of [undefined, { method: 'POST', body: 'field1=1&api_key=5.1.1' }]) assert.equal((await worker.fetch(new Request('https://x.test/u?api_key=1.2.3&field1=0'.slice(0, init ? 21 : undefined), init), env)).status, 403);
+});
+test('ThingSpeak 欄位小圖的座標', () => {
+    const e = (ms, v) => ({ ms, a: v }); assert.deepEqual(plot([], 'a'), []);
+    const p = plot([e(0, 1), e(5, null), e(10, 3)], 'a'); assert.equal(p.length, 2); assert(p[0].y > p[1].y && p[0].x < p[1].x);
+    assert.equal(plot([e(0, 2), e(1, 2)], 'a')[0].y, 32); assert(plot([e(0, 2)], 'a').every(q => Number.isFinite(q.x)));
+    assert.equal(COLUMNS.length, 8);
+});
+test('下一餐的時間與倒數', () => {
+    const c = meals => ({ paused: 0, meals });  // NOW 是台灣時間 12:00
+    assert.deepEqual(nextMeal(c([480, 1080]), NOW), { minute: 1080, wait: 360, tomorrow: false });
+    assert.deepEqual(nextMeal(c([480]), NOW), { minute: 480, wait: 1200, tomorrow: true });
+    assert.deepEqual(nextMeal(c([720]), NOW), { minute: 720, wait: 1440, tomorrow: true });
+    assert.equal(nextMeal({ paused: 1, meals: [480] }, NOW), null); assert.equal(nextMeal(null, NOW), null);
+    assert.deepEqual([59, 60, 125].map(duration), ['59 分鐘', '1 小時', '2 小時 5 分鐘']);
 });
 test('指令內容轉換與檢查', () => {
     assert.deepEqual(['feed', 'test', 'refresh', 'restart'].map(type => toCommand({ type })), ['F', 'T', 'U', 'R']);

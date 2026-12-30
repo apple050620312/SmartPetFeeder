@@ -19,23 +19,24 @@ function nist(h, m, day = 30) {
     return `${mjd} ${d.toISOString().slice(2, 10)} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:00 00 0 0 1.0 UTC(NIST) *`;
 }
 
-function boot({ ssid = '', key = 'KEY', store = {}, tick = 0, module = null, mqtt = '' } = {}) {
+function boot({ ssid = '', key = 'KEY', store = {}, tick = 0, module = null, mqtt = '', live = '' } = {}) {
     const b = {
         t: tick, level: { P1: 0, P13: 0, P14: 0, P16: 0 }, pull: {}, accel: 1023, store, module,
-        logs: [], sent: [], uploads: [], servo: [], opened: 0, screen: '', on: {}, hook: null,
+        logs: [], sent: [], uploads: [], live: [], servo: [], opened: 0, screen: '', on: {}, hook: null,
     };
     let frame, receive, line;
     const pause = n => { b.t += n; if (b.hook) b.hook(b); };
     const write = s => {
         b.sent.push(s);
-        if (s.startsWith('AT+ThingSpeak')) b.uploads.push({ t: b.t, fields: [...s.matchAll(/field\d=(-?\d+)/g)].map(x => +x[1]) });
+        if (live && s.includes(live)) b.live.push({ t: b.t, params: new URLSearchParams(s.slice(s.indexOf('&') + 1, -1)) });
+        else if (s.startsWith('AT+ThingSpeak')) b.uploads.push({ t: b.t, fields: [...s.matchAll(/field\d=(-?\d+)/g)].map(x => +x[1]) });
         for (const l of (b.module && b.module(s, b)) || []) { line = l + '\r'; receive(); }
     };
     const enums = new Proxy({}, { get: (_, k) => k });
     const ctx = vm.createContext({
         Math: Object.assign(Object.create(Math), { idiv: (a, c) => Math.trunc(a / c) }),
         WIFI_SSID: ssid, WIFI_PASSWORD: 'pass', THINGSPEAK_KEY: key,
-        CONTROL_CHANNEL: '77', MQTT_ID: mqtt, MQTT_USER: mqtt, MQTT_PASSWORD: 'mqttpass', CONTROL_SECRET: '0011223344556677',
+        CONTROL_CHANNEL: '77', MQTT_ID: mqtt, MQTT_USER: mqtt, MQTT_PASSWORD: 'mqttpass', CONTROL_SECRET: '0011223344556677', LIVE_URL: live,
         control: { reset: () => { b.resets = (b.resets || 0) + 1; } },
         AnalogPin: enums, DigitalPin: enums, SerialPin: enums, BaudRate: enums, Delimiters: enums, Button: enums,
         IconNames: enums, PinPullMode: enums, TouchButtonEvent: enums, Dimension: enums,
@@ -337,6 +338,22 @@ test('上蓋、食碗或飼料改變時很快上傳，晃動或離線時不會�
     // 每 5 秒改變一次，也不會比 20 秒更密
     n = b.count('Status'); for (let i = 0; i < 24; i++) { b.level.P16 = i % 2; b.run(5000); } assert(b.count('Status') - n <= 6);
     const off = boot(); off.setTime(12, 0); off.level.P1 = 1; off.run(MIN); assert.equal(off.count('Status'), 0);
+});
+test('快速通道：狀態一變就直接送到網站，後端驗證得過，ThingSpeak 照常上傳', async () => {
+    const { verify } = await import('../web/live.js'), secret = '0011223344556677', at = t => Date.UTC(2026, 11, 30, 4) + t;
+    const b = linked(12 * 60, { live: 'http://x.test/u' }); b.run(MIN);
+    let n = b.live.length, t = b.t; b.level.P1 = 1; b.run(3000);
+    const hit = b.live.slice(n).find(x => x.params.get('field4') === '0'); assert(hit); assert(hit.t - t <= 2500, `${hit.t - t}`);
+    n = b.live.length; t = b.t; const [code, , f] = remote(b, 'T'); assert.equal(code, 5); b.run(5000);
+    const answer = b.live.slice(n).find(x => x.params.get('field5') === String(f[4])); assert(answer); assert(answer.t - t < 6000);
+    n = b.live.length; const ups = b.uploads.length; b.run(5 * MIN); assert(b.live.length - n >= 9 && b.live.length - n <= 12); assert(b.uploads.length >= ups);
+    let last = 0;
+    for (const x of b.live) { const e = verify(x.params, secret, at(x.t)); assert(e, x.params.toString()); assert(e.seq > last); last = e.seq; }
+    const all = [...b.live, ...b.uploads].map(x => x.t).sort((p, q) => p - q); assert(all.every((v, i) => !i || v - all[i - 1] >= 1500));
+    // 改過內容、金鑰不同或太舊的資料都不接受
+    const p = new URLSearchParams(b.live.at(-1).params), now = at(b.live.at(-1).t); assert.equal(verify(p, secret, now + 3600e3), null); assert.equal(verify(p, '0011223344556678', now), null);
+    p.set('field3', '7'); assert.equal(verify(p, secret, now), null); assert.equal(verify(new URLSearchParams(), secret, now), null);
+    assert.equal(linked(12 * 60).live.length, 0);
 });
 test('重新開機後不會重做同一則指令', () => {
     const store = {}, b = linked(12 * 60, { store }), [, , f] = remote(b, 'F,1'); assert.equal(b.opened, 2);

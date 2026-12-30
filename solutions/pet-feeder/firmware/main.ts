@@ -11,6 +11,8 @@ const MAX_DRIFT_MINUTES = 5      // 連網校時後，再次校時最多允許�
 const STATUS_EVERY_MS = 600000   // 每 10 分鐘上傳一次狀態
 const CHANGE_STABLE_MS = 2000    // 上蓋、食碗或飼料改變後，穩定多久才上傳
 const CHANGE_GAP_MS = 20000      // 因狀態改變而上傳時，和上一筆至少隔多久
+const LIVE_STABLE_MS = 300       // 狀態改變後，穩定多久就直接送到網站
+const LIVE_EVERY_MS = 30000      // 沒有變化時，每隔多久送一次即時狀態
 const COMMAND_TTL_MINUTES = 3    // 網頁指令超過這個時間就不執行
 
 // ---- 腳位，與 README 的接線表一致。P8、P15 由 Wi-Fi 模組使用 ----
@@ -44,6 +46,8 @@ let statusAt = 0
 let knockSentAt = -60000  // 上次上傳抓扒事件的時間
 let sentSensors = -1      // 上次上傳時的上蓋、食碗、飼料狀態
 let nowSensors = -1
+let liveSensors = -1      // 上次直接送到網站的狀態
+let liveAt = 0
 let changedAt = 0
 let fedAt = -1      // 這次開機後最近一次出料的 runningTime，-1 表示沒有
 let shown = ""
@@ -120,6 +124,8 @@ function record(kind: Kind, done: number) {
     countToday(0)
     statusAt = input.runningTime()
     sentSensors = sensors()
+    liveSensors = sentSensors
+    liveAt = statusAt
     Net.push([done, kind, lidOk() ? 1 : 0, bowlOk() ? 1 : 0, foodOk() ? 1 : 0,
         knocks, today, input.temperature()])
     knocks = 0
@@ -133,7 +139,14 @@ function watchSensors() {
         nowSensors = s
         changedAt = input.runningTime()
     }
-    if (announced && Net.online() && s != sentSensors
+    if (!announced || !Net.online()) return
+    if ((s != liveSensors && Clock.since(changedAt) >= LIVE_STABLE_MS) || Clock.since(liveAt) >= LIVE_EVERY_MS) {
+        liveSensors = s
+        liveAt = input.runningTime()
+        countToday(0)
+        Net.pushLive([0, Kind.Status, s & 1, (s >> 1) & 1, (s >> 2) & 1, 0, today, input.temperature()])
+    }
+    if (s != sentSensors
         && Clock.since(changedAt) >= CHANGE_STABLE_MS && Clock.since(statusAt) >= CHANGE_GAP_MS) record(Kind.Status, 0)
 }
 
