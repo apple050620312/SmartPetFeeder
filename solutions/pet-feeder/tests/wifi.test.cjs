@@ -22,6 +22,7 @@ function run(reply, { ssid = 'home', key = 'KEY' } = {}) {
         serial: {
             redirect: (tx, rx) => { r.pins = [tx, rx]; }, setRxBufferSize() {}, setTxBufferSize() {}, delimiters: d => d,
             onDataReceived: (_, f) => { receive = f; }, readLine: () => line,
+            writeString(s) { this.writeLine(s.trimEnd()); },
             writeLine: s => { r.sent.push(s); for (const l of reply(s, r.sent) || []) { line = l + '\r'; receive(); } },
         },
         basic: { pause() {}, showString: s => r.shown.push(s), showIcon: s => r.shown.push(s) },

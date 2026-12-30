@@ -32,6 +32,13 @@ namespace Planner {
             this.lastMeal = now
         }
 
+        // 時鐘日期改變時，紀錄跟著平移
+        shift(by: number) {
+            if (this.lastFeed >= 0) this.lastFeed += by
+            this.lastMeal += by
+            if (this.slot >= 0) this.slot += by
+        }
+
         recentlyFed(now: number): boolean {
             return this.lastFeed >= 0 && now >= this.lastFeed && now - this.lastFeed < this.minGap
         }

@@ -1,13 +1,15 @@
 {
     "name": "pet-feeder",
-    "description": "智慧寵物定時定量餵食器",
+    "description": "智慧寵物定時定量餵食器（KSB039）",
     "dependencies": {
         "core": "*",
         "settings": "*"
     },
     "files": [
+        "secrets.ts",
         "planner.ts",
         "clock.ts",
+        "net.ts",
         "main.ts"
     ],
     "preferredEditor": "tsprj"

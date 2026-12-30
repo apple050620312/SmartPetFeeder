@@ -1,4 +1,5 @@
-// 在電腦上模擬 micro:bit，執行與實機相同的程式碼。執行方式：node --test tests/feeder.test.cjs
+// 在電腦上模擬 micro:bit、感測器與 Wi-Fi 模組，執行與實機相同的程式碼。
+// 執行方式：node --test tests/feeder.test.cjs
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { stripTypeScriptTypes } = require('node:module');
@@ -6,50 +7,51 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 
-const source = ['planner.ts', 'clock.ts', 'main.ts'].map(f =>
-    stripTypeScriptTypes(readFileSync(join(__dirname, '../firmware', f), 'utf8'), { mode: 'transform' }));
-const bcd = n => Math.floor(n / 10) * 16 + n % 10;
+const source = ['planner.ts', 'clock.ts', 'net.ts', 'main.ts'].map(f =>
+    stripTypeScriptTypes(readFileSync(join(__dirname, '../firmware', f), 'utf8'), { mode: 'transform' })).join('\n');
+const MIN = 60000;
+const two = n => String(n).padStart(2, '0');
 
-function boot({ rtc = null, store = {}, tick = 0 } = {}) {
+// 台灣時間 h:m 對應的 NIST 回應
+function nist(h, m, day = 30) {
+    const d = new Date(Date.UTC(2026, 11, day, h - 8, m));
+    const mjd = Math.floor(d / 86400000) + 40587;
+    return `${mjd} ${d.toISOString().slice(2, 10)} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:00 00 0 0 1.0 UTC(NIST) *`;
+}
+
+function boot({ ssid = '', key = 'KEY', store = {}, tick = 0, module = null } = {}) {
     const b = {
-        t: tick, level: { P1: 0, P2: 0, P8: 0, P16: 0 }, pull: {}, accel: 1023, rtc, store,
-        logs: [], servo: [], opened: 0, screen: '', on: {}, hook: null,
+        t: tick, level: { P1: 0, P13: 0, P14: 0, P16: 0 }, pull: {}, accel: 1023, store, module,
+        logs: [], sent: [], uploads: [], servo: [], opened: 0, screen: '', on: {}, hook: null,
     };
-    let frame, reg = 0;
+    let frame, receive, line;
     const pause = n => { b.t += n; if (b.hook) b.hook(b); };
-    const wrap = n => n | 0;
-    const mem = () => {
-        const m = Buffer.alloc(19), r = b.rtc;
-        m[0] = bcd(r.s); m[1] = bcd(r.min); m[2] = bcd(r.h); m[3] = 1; m[4] = bcd(r.d); m[5] = bcd(r.mon); m[6] = bcd(r.y);
-        m[15] = r.osf ? 0x80 : 0; return m;
+    const write = s => {
+        b.sent.push(s);
+        if (s.startsWith('AT+ThingSpeak')) b.uploads.push({ t: b.t, fields: [...s.matchAll(/field\d=(-?\d+)/g)].map(x => +x[1]) });
+        for (const l of (b.module && b.module(s, b)) || []) { line = l + '\r'; receive(); }
     };
-    const wrapBuf = buf => ({ buf, length: buf.length, setNumber: (_, i, v) => { buf[i] = v; }, getNumber: (_, i) => buf[i] });
     const enums = new Proxy({}, { get: (_, k) => k });
     const ctx = vm.createContext({
-        Math: Object.assign(Object.create(Math), { idiv: (a, c) => Math.trunc(a / c), abs: Math.abs }),
-        AnalogPin: enums, DigitalPin: enums, Button: enums, IconNames: enums, PinPullMode: enums,
-        TouchButtonEvent: enums, Dimension: enums, NumberFormat: enums,
+        Math: Object.assign(Object.create(Math), { idiv: (a, c) => Math.trunc(a / c) }),
+        WIFI_SSID: ssid, WIFI_PASSWORD: 'pass', THINGSPEAK_KEY: key,
+        AnalogPin: enums, DigitalPin: enums, SerialPin: enums, BaudRate: enums, Delimiters: enums, Button: enums,
+        IconNames: enums, PinPullMode: enums, TouchButtonEvent: enums, Dimension: enums,
         pins: {
             setAudioPinEnabled: on => { b.audioPin = on; },
             setPull: (p, m) => { b.pull[p] = m; },
-            digitalReadPin: p => b.level[p],
+            digitalReadPin: p => { assert(p in b.level, p); return b.level[p]; },
             digitalWritePin: (p, v) => { assert.equal(p, 'P0'); assert.equal(v, 0); },
             servoWritePin: (p, a) => { assert.equal(p, 'P0'); assert.equal(b.audioPin, false); b.servo.push(a); if (a === 85) b.opened++; },
-            createBuffer: n => wrapBuf(Buffer.alloc(n)),
-            i2cWriteBuffer: (addr, w) => {
-                assert.equal(addr, 0x68);
-                if (!b.rtc) return -1010;
-                reg = w.buf[0];
-                const un = v => (v >> 4) * 10 + (v & 15), d = w.buf.subarray(1);
-                if (d.length && reg === 0) Object.assign(b.rtc, { s: un(d[0]), min: un(d[1]), h: un(d[2]) });
-                if (d.length && reg === 3) Object.assign(b.rtc, { d: un(d[1]), mon: un(d[2]), y: un(d[3]) });
-                if (d.length && reg === 15) b.rtc.osf = false;
-                return 0;
-            },
-            i2cReadBuffer: (_, n) => wrapBuf(mem().subarray(reg, reg + n)),
+        },
+        serial: {
+            redirect: (tx, rx) => { b.serialPins = [tx, rx]; }, setRxBufferSize() {}, setTxBufferSize: n => { b.tx = n; },
+            delimiters: d => d, onDataReceived: (_, f) => { assert(!receive); receive = f; }, readLine: () => line,
+            writeLine: s => { assert(s.length + 2 <= b.tx, '指令超過傳送緩衝區'); write(s); },
+            writeString: s => { assert(s.endsWith('\r\n')); write(s.trimEnd()); },
         },
         input: {
-            runningTime: () => wrap(b.t), acceleration: () => b.accel,
+            runningTime: () => b.t | 0, acceleration: () => b.accel, temperature: () => 24,
             onButtonPressed: (k, f) => { b.on[k] = f; }, onLogoEvent: (_, f) => { b.on.logo = f; },
         },
         basic: {
@@ -58,138 +60,179 @@ function boot({ rtc = null, store = {}, tick = 0 } = {}) {
             showNumber: n => { b.screen = String(n); }, showIcon: i => { b.screen = i; pause(600); },
         },
         music: { playTone: (_, n) => { assert.equal(b.audioPin, false); b.beeps = (b.beeps || 0) + 1; pause(n); } },
-        serial: { writeLine: s => b.logs.push(s) },
-        settings: {
-            exists: k => k in b.store, readNumber: k => b.store[k], writeNumber: (k, v) => { b.store[k] = v; },
-        },
+        settings: { exists: k => k in b.store, readNumber: k => b.store[k], writeNumber: (k, v) => { b.store[k] = v; } },
     });
-    vm.runInContext(source.join('\n'), ctx);
+    vm.runInContext(source, ctx);
     b.eval = s => vm.runInContext(s, ctx);
+    ctx.log = f => b.logs.push(`${b.eval('Clock.isSet() ? hhmm(Clock.now()) : "--:--"')},${b.eval(`Kind[${f[1]}]`)},${f[0]}`);
+    b.eval('{ const push = Net.push; Net.push = f => { log(f); push(f); }; }');
     b.run = ms => { const end = b.t + ms; while (b.t < end) frame(); };
     b.press = k => { b.on[k](); frame(); };
-    b.setTime = (h, m) => { b.eval(`Clock.set(${h}, ${m}); plan.restart(Clock.now())`); };
+    b.setTime = (h, m) => b.eval(`Clock.setManual(${h * 60 + m}); plan.restart(Clock.now())`);
+    b.now = () => b.eval('hhmm(Clock.now())');
     b.count = text => b.logs.filter(l => l.includes(text)).length;
     return b;
 }
-const MIN = 60000;
-const clock = (h, min, d = 30) => ({ y: 26, mon: 12, d, h, min, s: 0, osf: false });
+// 正常的 Wi-Fi 模組，start 是開機當下的台灣時間（分鐘）
+const wifi = (start, day = 30) => (s, b) => {
+    if (s.startsWith('AT+AP_SET')) return ['@#$@STIP$home=192.168.1.5'];
+    if (!s.startsWith('AT+TCP_Client')) return [];
+    const m = start + Math.floor(b.t / MIN);
+    return ['', nist(Math.floor(m / 60) % 24, m % 60, day + Math.floor(m / 1440))];
+};
+const online = (start, extra) => boot({ ssid: 'home', module: wifi(start), ...extra });
+// 依序送出設定畫面的按鍵
+function type(b, keys) {
+    const steps = [...keys]; let wait = 0;
+    b.hook = () => { if (/^\d+$/.test(b.screen) && ++wait % 2 === 0 && steps.length) b.on[steps.shift()](); };
+    b.press('AB'); b.hook = null; assert.equal(steps.length, 0);
+}
+const KEEP = 'BBB';  // 時、分十位、分個位都不改
 
-test('沒有設定時間時不會自動餵食，也不接受手動餵食', () => {
-    const b = boot();
-    b.press('A'); b.run(2 * MIN);
-    assert.equal(b.opened, 0); assert.equal(b.screen, 'T');
-    assert.deepEqual(b.servo, [10]);
+test('沒有時間時不會自動餵食，也不接受手動餵食', () => {
+    const b = boot(); b.press('A'); b.run(2 * MIN);
+    assert.equal(b.opened, 0); assert.equal(b.screen, 'T'); assert.deepEqual(b.servo, [10]); assert.equal(b.sent.length, 0);
 });
 
-test('用按鈕設定時間與份量', () => {
+test('離線時可手動設定時間、餐次與份量，並保存', () => {
     const b = boot();
-    const steps = [...'AAAAAAAB', ...'AAAAAB', ...'AAAAAAAAAB', ...'AB'];  // 07:59，份量 3
-    let wait = 0;
-    b.hook = () => { if (b.screen !== '' && /^\d+$/.test(b.screen) && ++wait % 2 === 0 && steps.length) b.on[steps.shift()](); };
-    b.press('AB');
-    assert.equal(b.eval('hhmm(Clock.now())'), '07:59'); assert.equal(b.eval('pulses'), 3); assert.equal(b.store.pulses, 3);
-    b.hook = null; b.run(2 * MIN);
-    assert.equal(b.opened, 3); assert.equal(b.count('08:00,meal,3/3'), 1);
+    type(b, 'AAAAAAAB' + 'AAAAAB' + 'AAAAAAAAB' + KEEP + 'AB' + 'BB' + 'AB');  // 07:58、08:00、19:00、3 次
+    assert.equal(b.now(), '07:58'); assert.deepEqual([b.store.meal0, b.store.meal1, b.store.pulses], [480, 1140, 3]);
+    b.run(3 * MIN);
+    assert.equal(b.count('08:00,Meal,3'), 1); assert.equal(b.opened, 3);
 });
 
 test('一天兩餐，每餐只餵一次，結束後閘門關閉', () => {
     const b = boot(); b.setTime(7, 58); b.run(24 * 60 * MIN);
-    assert.equal(b.count('meal,2/2'), 2); assert.equal(b.opened, 4); assert.equal(b.servo.at(-1), 10);
-    assert.equal(b.count('08:00,meal'), 1); assert.equal(b.count('18:00,meal'), 1);
+    assert.equal(b.count('08:00,Meal,2'), 1); assert.equal(b.count('18:00,Meal,2'), 1);
+    assert.equal(b.opened, 4); assert.equal(b.servo.at(-1), 10);
 });
 
-for (const [name, pin, code] of [['食碗', 'P1', 'B'], ['飼料', 'P2', 'F'], ['上蓋', 'P16', 'L']]) {
-    test(`${name}異常時不出料，恢復後補餵`, () => {
+for (const [name, pin, code] of [['食碗', 'P1', 'B'], ['飼料', 'P13', 'F'], ['上蓋', 'P16', 'L']]) {
+    test(`${name}異常時不出料並只上傳一次，恢復後補餵`, () => {
         const b = boot(); b.setTime(7, 59); b.level[pin] = 1; b.run(5 * MIN);
-        assert.equal(b.opened, 0); assert.equal(b.screen, code); assert(b.count(`meal,blocked ${code}`) >= 3); assert(b.beeps > 0);
-        b.level[pin] = 0; b.run(MIN);
-        assert.equal(b.count('meal,2/2'), 1);
+        assert.equal(b.opened, 0); assert.equal(b.screen, code); assert.equal(b.count('Blocked'), 1); assert(b.beeps >= 6);
+        b.level[pin] = 0; b.run(MIN); assert.equal(b.count('Meal,2'), 1);
     });
 }
 
 test('超過寬限時間就放棄該餐，之後不補', () => {
     const b = boot(); b.setTime(7, 59); b.level.P1 = 1; b.run(35 * MIN);
-    assert.equal(b.count('meal,missed'), 1);
-    b.level.P1 = 0; b.run(60 * MIN); assert.equal(b.opened, 0);
+    assert.equal(b.count('Missed'), 1); b.level.P1 = 0; b.run(60 * MIN); assert.equal(b.opened, 0);
 });
 
 test('剛餵過時拒絕手動餵食，並跳過接近的排程', () => {
-    const b = boot(); b.setTime(7, 0); b.press('A');
-    assert.equal(b.count('manual,2/2'), 1);
-    b.press('A'); assert.equal(b.count('manual,refused'), 1); assert.match(b.said, /^FED \d+m$/);
-    b.run(90 * MIN);
-    assert.equal(b.count('meal,skipped'), 1); assert.equal(b.opened, 2);
+    const b = boot(); b.setTime(7, 0); b.press('A'); assert.equal(b.count('Manual,2'), 1);
+    b.press('A'); assert.equal(b.count('Refused'), 1); assert.match(b.said, /^FED \d+m$/);
+    b.run(90 * MIN); assert.equal(b.count('Skipped'), 1); assert.equal(b.opened, 2);
 });
 
 test('出料中途拿走食碗會暫停，放回後續完', () => {
     const b = boot(); b.setTime(7, 0); let at = 0;
     b.hook = () => { if (b.opened === 1 && !at) { at = b.t; b.level.P1 = 1; } if (at && b.t > at + 5000) b.level.P1 = 0; };
-    b.press('A');
-    assert.equal(b.count('manual,2/2'), 1);
+    b.press('A'); assert.equal(b.count('Manual,2'), 1);
 });
 
 test('出料中途一直沒有食碗就停止，仍記為已餵', () => {
-    const b = boot(); b.setTime(7, 0);
-    b.hook = () => { if (b.opened === 1) b.level.P1 = 1; };
-    b.press('A');
-    assert.equal(b.count('manual,1/2'), 1); assert.equal(b.servo.at(-1), 10);
+    const b = boot(); b.setTime(7, 0); b.hook = () => { if (b.opened === 1) b.level.P1 = 1; }; b.press('A');
+    assert.equal(b.count('Manual,1'), 1); assert.equal(b.servo.at(-1), 10);
     b.hook = null; b.level.P1 = 0; b.press('A'); assert.equal(b.opened, 1);
 });
 
-test('機身受撞擊或被觸摸時暫停，穩定後才餵', () => {
-    for (const hit of [b => { b.accel = 2000; }, b => { b.level.P8 = 1; }]) {
-        const b = boot(); b.setTime(7, 59); b.run(30000); hit(b); b.run(MIN);
+test('被撞擊或抓扒時暫停，穩定後才餵', () => {
+    for (const hit of [b => { b.accel = 2000; }, b => { b.level.P14 = 1; }]) {
+        const b = boot(); b.setTime(7, 59); b.run(50000); hit(b); b.run(20000);
         assert.equal(b.opened, 0); assert.equal(b.screen, 'K');
-        b.accel = 1023; b.level.P8 = 0; b.run(20000); assert.equal(b.opened, 2);
+        b.accel = 1023; b.level.P14 = 0; b.run(20000); assert.equal(b.opened, 2);
     }
+});
+
+test('觸摸模組沒接或故障時不會永遠卡住', () => {
+    const b = boot(); b.level.P14 = 1; b.setTime(7, 59); b.run(3 * MIN); assert.equal(b.opened, 2);
 });
 
 test('測試出料不受防重複限制，也不寫入紀錄', () => {
     const b = boot(); b.setTime(7, 0); b.press('logo'); b.press('logo');
-    assert.equal(b.count('test,2/2'), 2); assert.equal(b.eval('plan.lastFeed'), -1);
+    assert.equal(b.count('Test,2'), 2); assert.equal(b.eval('plan.lastFeed'), -1); assert.equal(b.eval('today'), 0);
 });
 
-test('DS3231：斷電重開後保留時間，同一餐不會重餵', () => {
-    const store = {};
-    let b = boot({ rtc: clock(7, 59), store });
-    assert.equal(b.count('boot,DS3231'), 1); assert.equal(b.eval('Clock.isSet()'), true);
-    b.rtc.h = 8; b.rtc.min = 0; b.run(15000); assert.equal(b.opened, 2);
-    b = boot({ rtc: clock(8, 5), store }); b.run(9000); assert.equal(b.opened, 0);
+test('連網後自動校時、準時餵食並上傳', () => {
+    const b = online(7 * 60 + 58); b.run(6 * MIN);
+    assert.deepEqual(b.serialPins, ['P15', 'P8']); assert.equal(b.screen, 'Heart');
+    assert.equal(b.count('08:00,Meal,2'), 1); assert(['08:03', '08:04'].includes(b.now()));
+    assert.deepEqual(b.uploads[0].fields, [0, 0, 1, 1, 1, 0, 0, 24]);
+    assert.deepEqual(b.uploads[1].fields, [2, 1, 1, 1, 1, 0, 2, 24]);
 });
 
-test('DS3231：用餐時間剛好停電，寬限內復電會補餵', () => {
-    const store = {};
-    let b = boot({ rtc: clock(7, 0), store }); b.eval('save()');
-    b = boot({ rtc: clock(8, 10), store }); b.run(9000); assert.equal(b.opened, 2);
+test('上傳間隔至少 15 秒，每 10 分鐘回報一次狀態', () => {
+    const b = online(12 * 60); b.run(3000);
+    for (let i = 0; i < 6; i++) b.press('logo');
+    b.run(60 * MIN);
+    for (let i = 1; i < b.uploads.length; i++) assert(b.uploads[i].t - b.uploads[i - 1].t >= 15000);
+    assert.equal(b.uploads.filter(u => u.fields[1] === 8).length, 6);
+    assert(b.uploads.filter(u => u.fields[1] === 0).length >= 5);
 });
 
-test('DS3231：電池沒電時要求重設，設定後寫回模組', () => {
-    const b = boot({ rtc: { ...clock(0, 0, 1), osf: true } });
-    b.run(1000); assert.equal(b.screen, 'T');
-    b.setTime(21, 47);
-    assert.deepEqual([b.rtc.h, b.rtc.min, b.rtc.osf, b.rtc.y], [21, 47, false, 26]);
-    assert.equal(b.eval('hhmm(Clock.now())'), '21:47');
+test('連不上 Wi-Fi 時照樣餵食，並持續重試', () => {
+    const b = boot({ ssid: 'home' }); b.setTime(7, 58); b.run(6 * MIN);
+    assert.equal(b.opened, 2); assert.equal(b.screen, 'SmallHeart');
+    assert(b.sent.filter(s => s.startsWith('AT+AP_SET')).length >= 3); assert.equal(b.uploads.length, 0);
+    assert(b.eval('Net.push([0,0,0,0,0,0,0,0]); true'));
 });
 
-test('DS3231：使用中脫落時繼續由 micro:bit 計時', () => {
-    const b = boot({ rtc: clock(7, 58) }); b.rtc = null; b.run(3 * MIN);
-    assert.equal(b.opened, 2);
+test('網路中途斷線會重連，恢復後補傳', () => {
+    const good = wifi(7 * 60); const b = online(7 * 60); b.run(MIN); const before = b.uploads.length;
+    b.module = null; b.run(70 * MIN);
+    assert.equal(b.count('08:00,Meal,2'), 1); assert.equal(b.screen, 'SmallHeart');
+    b.module = good; b.run(10 * MIN);
+    assert.equal(b.screen, 'Heart'); assert(b.uploads.length > before);
+});
+
+test('先手動設定、後來才連上網，同一餐不會重餵', () => {
+    const b = boot({ ssid: 'home' }); b.setTime(7, 59); b.run(5 * MIN); assert.equal(b.opened, 2);
+    b.module = (s, x) => wifi(8 * 60 + 5 - Math.floor(x.t / MIN))(s, x);
+    b.run(10 * MIN); assert.equal(b.eval('Clock.fromNetwork()'), true);
+    assert.equal(b.opened, 2); assert.equal(b.count('Skipped'), 0); assert.equal(b.eval('today'), 2);
+});
+
+test('斷電重開後自動取回時間，同一餐不會重餵，累計次數保留', () => {
+    const store = {}; let b = online(7 * 60 + 58, { store }); b.run(4 * MIN); assert.equal(b.opened, 2);
+    b = online(8 * 60 + 5, { store }); b.run(3 * MIN);
+    assert.equal(b.opened, 0); assert.equal(b.eval('today'), 2); assert.equal(b.eval('hhmm(plan.lastFeed)'), '08:00');
+});
+
+test('用餐時間剛好停電，寬限內復電會補餵', () => {
+    const store = {}; let b = online(7 * 60, { store }); b.run(MIN); b.press('logo'); b.eval('save()');
+    b = online(8 * 60 + 10, { store }); b.run(MIN); assert.equal(b.opened, 2);
+});
+
+test('沒有真實日期或太舊的紀錄不會造成誤餵', () => {
+    for (const meal of [500, 1]) {
+        const b = online(8 * 60 + 5, { store: { feed: meal, meal, today: 2, day: 0 } }); b.run(MIN);
+        assert.equal(b.opened, 0); assert.equal(b.eval('plan.lastFeed'), -1);
+    }
+});
+
+test('連網時設定畫面不問現在時間，改餐次可當天展示', () => {
+    const b = online(14 * 60); b.run(MIN);
+    type(b, 'AAAAAABBAAAAAB' + KEEP + 'B');  // 第一餐 08:00 改成 14:05
+    assert.equal(b.store.meal0, 14 * 60 + 5); b.run(6 * MIN);
+    assert.equal(b.count('14:05,Meal,2'), 1);
+});
+
+test('校時結果晚到、跨日與錯誤資料', () => {
+    const b = boot(), parse = s => b.eval(`Net.parseTime(${JSON.stringify(s)})`);
+    const want = (Date.UTC(2026, 11, 31, 7, 5) - Date.UTC(2000, 0, 1)) / 1000;
+    assert.equal(parse('61404 26-12-30 23:05:00 00 0 0 1.0 UTC(NIST) *'), want);
+    for (const s of ['', 'hello', '61404 26-12-30 23:05:00 00 0 4 1.0 UTC(NIST) *', 'xx 26-12-30 aa:bb:cc 00 0 0 1.0 UTC(NIST) *'])
+        assert.equal(parse(s), -1);
 });
 
 test('計時器溢位後時間仍正確', () => {
     const b = boot({ tick: 2 ** 31 - 5 * MIN }); b.setTime(7, 50); b.run(20 * MIN + 1000);
-    assert.equal(b.opened, 2);
-    assert.equal(b.eval('hhmm(Clock.now())'), '08:10');
+    assert.equal(b.opened, 2); assert.equal(b.now(), '08:10');
 });
 
-test('日期換算正確', () => {
-    const b = boot();
-    for (const [y, m, d] of [[0, 1, 1], [0, 3, 1], [24, 2, 29], [26, 12, 30], [27, 1, 1], [28, 3, 1]]) {
-        const want = (Date.UTC(2000 + y, m - 1, d) - Date.UTC(2000, 0, 1)) / 86400000;
-        assert.equal(b.eval(`Clock.days(${y}, ${m}, ${d})`), want);
-    }
-});
-
-test('斷線時：三個必要條件視為異常，觸摸視為沒碰到', () => {
-    assert.deepEqual(boot().pull, { P1: 'PullUp', P2: 'PullUp', P8: 'PullDown', P16: 'PullUp' });
+test('訊號線脫落時視為異常', () => {
+    const { P1, P13, P16 } = boot().pull; assert.deepEqual([P1, P13, P16], ['PullUp', 'PullUp', 'PullUp']);
 });

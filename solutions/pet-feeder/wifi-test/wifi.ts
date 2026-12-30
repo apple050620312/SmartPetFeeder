@@ -60,7 +60,7 @@ namespace Wifi {
         const hosts = ["time.nist.gov", "time-a-wwv.nist.gov"]
         for (let i = 0; i < 4; i++) {
             lines = []
-            serial.writeLine("AT+TCP_Client?host=" + hosts[i % 2] + "&port=13&senddata=hi=")
+            serial.writeString("AT+TCP_Client?host=" + hosts[i % 2] + "&port=13&senddata=hi=\r\n")
             const line = waitFor("UTC(NIST)", 8000)
             serial.writeLine("AT+TCP_Close=")
             basic.pause(500)
