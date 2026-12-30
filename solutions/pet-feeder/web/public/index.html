@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智慧寵物餵食器</title>
+<meta name="description" content="查看上蓋、食碗、飼料狀態和餵食紀錄，登入後可以遠端餵食與調整設定。">
+<link rel="canonical" href="https://smartpetfeeder.apple050620312.workers.dev/">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="zh_TW">
+<meta property="og:url" content="https://smartpetfeeder.apple050620312.workers.dev/">
+<meta property="og:title" content="智慧寵物餵食器">
+<meta property="og:description" content="查看上蓋、食碗、飼料狀態和餵食紀錄，登入後可以遠端餵食與調整設定。">
+<meta property="og:image" content="https://smartpetfeeder.apple050620312.workers.dev/preview.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="裝著飼料的餵食器與黃色食碗">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#17324d">
+<link rel="apple-touch-icon" href="touch.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="bar">
+    <h1>智慧寵物餵食器</h1>
+    <nav><a href="https://github.com/apple050620312/SmartPetFeeder">程式碼與接線</a><button id="account" type="button" class="link">登入</button></nav>
+</header>
+<main>
+    <section class="now" aria-labelledby="headline">
+        <svg id="feeder" class="feeder" viewBox="0 0 320 350" role="img" aria-labelledby="feeder-title">
+            <title id="feeder-title">餵食器目前狀態</title>
+            <defs><clipPath id="hopper"><path d="M84 74H236V170L198 206H162L84 170Z"/></clipPath></defs>
+            <path class="body" d="M72 58H248a12 12 0 0 1 12 12V322a12 12 0 0 1-12 12H72a12 12 0 0 1-12-12V70a12 12 0 0 1 12-12Z"/>
+            <path class="glass" d="M84 74H236V170L198 206H162L84 170Z"/>
+            <g id="kibble" clip-path="url(#hopper)"></g>
+            <path class="cavity" d="M126 222H234V322H126Z"/>
+            <path class="outlet" d="M162 206H198V228H162Z"/>
+            <rect id="gate" class="gate" x="156" y="226" width="48" height="6" rx="2"/>
+            <g id="drops"></g>
+            <g id="bowl"><path class="bowl" d="M138 292H222L212 320H148Z"/></g>
+            <path id="bowl-missing" class="missing" d="M138 292H222L212 320H148Z"/>
+            <g id="lid"><rect class="lid" x="66" y="44" width="188" height="16" rx="5"/><rect class="lid" x="146" y="34" width="28" height="12" rx="4"/></g>
+            <rect class="board" x="72" y="230" width="44" height="44" rx="5"/>
+            <g id="leds"></g>
+        </svg>
+        <div class="state">
+            <p id="reported" class="reported">讀取資料中</p>
+            <h2 id="headline">連線中</h2>
+            <ul id="checks" class="checks"></ul>
+            <p id="plan" class="plan"></p>
+        </div>
+    </section>
+    <p id="error" class="error" role="status" hidden></p>
+
+    <section id="control" class="control" aria-labelledby="control-title" hidden>
+        <h2 id="control-title">控制</h2>
+        <div class="actions">
+            <button id="feed" type="button" class="primary">立即餵食</button>
+            <button id="pause" type="button">暫停自動餵食</button>
+            <button id="test" type="button">測試出料</button>
+            <button id="refresh" type="button">更新狀態</button>
+            <button id="restart" type="button">重新啟動</button>
+        </div>
+        <p id="reply" class="reply" role="status"></p>
+        <button id="force" type="button" hidden>仍要再餵一次</button>
+
+        <form id="settings" novalidate>
+            <h3>餵食時間</h3>
+            <ul id="meals" class="meals"></ul>
+            <button id="add-meal" type="button">新增一餐</button>
+            <p id="meal-note" class="note"></p>
+
+            <h3>份量</h3>
+            <div class="fields">
+                <label>每餐開閘次數<span><input name="pulses" type="number" inputmode="numeric" min="1" max="20" required> 次</span></label>
+                <label>每次開閘約<span><input name="grams" type="number" inputmode="decimal" min="0" max="100" step="0.1" required> 公克</span></label>
+            </div>
+            <p id="portion-note" class="note"></p>
+
+            <details>
+                <summary>馬達與感測器</summary>
+                <div class="fields">
+                    <label>關閉角度<span><input name="closed" type="number" inputmode="numeric" min="0" max="180" required> 度 <button type="button" data-try="closed">試轉</button></span></label>
+                    <label>開啟角度<span><input name="open" type="number" inputmode="numeric" min="0" max="180" required> 度 <button type="button" data-try="open">試轉</button></span></label>
+                    <label>開閘時間<span><input name="openMs" type="number" inputmode="numeric" min="100" max="3000" step="10" required> 毫秒</span></label>
+                    <label>關閘等待<span><input name="closeMs" type="number" inputmode="numeric" min="100" max="3000" step="10" required> 毫秒</span></label>
+                    <label>碰撞門檻，越小越敏感<span><input name="knock" type="number" inputmode="numeric" min="100" max="2000" step="10" required> mg</span></label>
+                </div>
+                <p class="note">試轉會讓馬達停在那個角度 2 秒，再回到關閉位置。桶內有飼料時會漏料。</p>
+            </details>
+            <details>
+                <summary>安全與聲音</summary>
+                <div class="fields">
+                    <label>兩次餵食最短間隔<span><input name="gap" type="number" inputmode="numeric" min="0" max="720" required> 分鐘</span></label>
+                    <label>異常時最長等待<span><input name="grace" type="number" inputmode="numeric" min="1" max="120" required> 分鐘</span></label>
+                    <label>提示音<span><input name="sound" type="checkbox"> 開啟</span></label>
+                </div>
+            </details>
+            <p id="form-error" class="error" role="alert" hidden></p>
+            <div class="actions">
+                <button id="apply" type="submit" class="primary" disabled>套用設定</button>
+                <button id="undo" type="button" disabled>還原</button>
+            </div>
+        </form>
+    </section>
+
+    <dl class="stats">
+        <div><dt>今日出料</dt><dd id="s-today">讀取中</dd></div>
+        <div><dt>上次餵食</dt><dd id="s-last">讀取中</dd></div>
+        <div><dt>今日被抓扒</dt><dd id="s-knocks">讀取中</dd></div>
+    </dl>
+
+    <section class="week" aria-labelledby="week-title">
+        <div class="head">
+            <h2 id="week-title">近 7 天出料次數</h2>
+            <p class="legend"><span class="k1">定時</span><span class="k2">手動</span></p>
+        </div>
+        <div id="chart" class="chart"></div>
+        <details><summary>用表格看</summary>
+            <table><thead><tr><th scope="col">日期</th><th scope="col">定時</th><th scope="col">手動</th><th scope="col">合計</th></tr></thead><tbody id="week-table"></tbody></table>
+        </details>
+    </section>
+
+    <section aria-labelledby="log-title">
+        <h2 id="log-title">事件紀錄</h2>
+        <ol id="log" class="log"></ol>
+        <button id="more" type="button" hidden>顯示更多</button>
+    </section>
+
+    <section aria-labelledby="how-title">
+        <h2 id="how-title">出料前先檢查</h2>
+        <p>時間到了，四項都正常才開閘門。有異常就暫停並發出提示音，在等待時間內排除會補餵，超過就放棄這餐。</p>
+        <table class="how">
+            <thead><tr><th scope="col">檢查</th><th scope="col">零件</th><th scope="col">螢幕</th></tr></thead>
+            <tbody>
+                <tr><td>上蓋關妥</td><td>磁簧開關與磁鐵</td><td><code>L</code></td></tr>
+                <tr><td>食碗在位</td><td>按鈕</td><td><code>B</code></td></tr>
+                <tr><td>桶內有飼料</td><td>紅外線模組</td><td><code>F</code></td></tr>
+                <tr><td>沒有被碰撞或抓扒</td><td>觸摸模組與加速度計</td><td><code>K</code></td></tr>
+            </tbody>
+        </table>
+    </section>
+</main>
+<footer>餵食器每 10 分鐘回報一次，有事件時立即上傳。份量是開閘次數，不是即時秤重。</footer>
+<dialog id="login" aria-labelledby="login-title">
+    <form id="login-form">
+        <h2 id="login-title">登入後可以控制餵食器</h2>
+        <label for="password">密碼</label>
+        <input id="password" type="password" autocomplete="current-password" required>
+        <p id="login-error" class="error" role="alert" hidden></p>
+        <div class="actions"><button type="submit" class="primary">登入</button><button id="login-cancel" type="button">取消</button></div>
+    </form>
+</dialog>
+<div id="tip" class="tip" hidden></div>
+</body>
+</html>

@@ -1,0 +1,123 @@
+// 儀表板的資料整理與後端。執行方式：node --test tests/web.test.mjs
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { describe, summarize, ago } from '../web/public/model.js';
+import worker, { clearMemo, toCommand, toEvents } from '../web/worker.js';
+import { FIELDS, checksum, defaults, fromText, invalid, readReport, resolveConfig, toText } from '../web/public/config.js';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import vm from 'node:vm';
+
+const NOW = Date.parse('2026-12-30T04:00:00Z');  // 台灣時間 12:00
+let id = 0;
+const ev = (at, event, o = {}) => ({ id: ++id, at, portions: 0, event, lid: 1, bowl: 1, food: 1, knocks: 0, today: 0, temperature: 24, ...o });
+
+test('依最後一次回報判斷狀態', () => {
+    assert.equal(summarize([], NOW).headline, '還沒收到資料');
+    assert.equal(summarize([ev('2026-12-30T03:55:00Z', 0)], NOW).headline, '準備好了');
+    const bad = summarize([ev('2026-12-30T03:55:00Z', 0, { bowl: 0, food: 0 })], NOW);
+    assert.equal(bad.headline, '食碗不在'); assert.equal(bad.led, 'B');
+    const old = summarize([ev('2026-12-30T03:40:00Z', 0)], NOW);
+    assert.equal(old.headline, '目前離線'); assert.equal(old.led, 'blank');
+});
+test('連線測試不算裝置資料，測試出料不計入今日', () => {
+    assert.equal(summarize([ev('2026-12-30T03:59:00Z', 9)], NOW).last, null);
+    const s = summarize([ev('2026-12-30T03:50:00Z', 8, { portions: 2 })], NOW);
+    assert.equal(s.todayPortions, 0); assert.equal(s.lastFeed, null); assert.equal(s.log.length, 1);
+});
+test('以台灣時間分日，定時與手動分開加總', () => {
+    const s = summarize([
+        ev('2026-12-29T15:59:00Z', 1, { portions: 2 }),  // 12/29 23:59
+        ev('2026-12-29T16:01:00Z', 1, { portions: 3 }),  // 12/30 00:01
+        ev('2026-12-30T01:00:00Z', 2, { portions: 1, knocks: 2 }),
+        ev('2026-12-22T01:00:00Z', 1, { portions: 9 }),
+    ], NOW);
+    assert.deepEqual(s.days.map(d => d.key), ['2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30']);
+    assert.deepEqual([s.days[5].meal, s.days[6].meal, s.days[6].manual, s.todayPortions, s.todayKnocks], [2, 3, 1, 4, 2]);
+    assert.equal(s.lastFeed.portions, 1);
+});
+test('事件說明與時間文字', () => {
+    assert.equal(describe(ev('', 5, { lid: 0, food: 0 })).detail, '上蓋沒關好、偵測不到飼料');
+    assert.equal(describe(ev('', 5)).detail, '機身剛被碰撞或抓扒');
+    assert.equal(describe(ev('', 7, { knocks: 3 })).detail, '3 次');
+    assert.deepEqual([30e3, 5 * 60e3, 3 * 3600e3, 50 * 3600e3].map(d => ago(NOW - d, NOW)), ['剛剛', '5 分鐘前', '3 小時前', '2 天前']);
+});
+test('只回報設定時仍算在線上', () => {
+    const s = summarize([ev('2026-12-30T03:30:00Z', 0)], NOW, '2026-12-30T03:59:00Z');
+    assert.equal(s.stale, false); assert.equal(s.headline, '準備好了');
+});
+
+// 載入餵食器實際使用的 config.ts，確認兩邊判斷相同
+const firmware = vm.createContext({ Math });
+vm.runInContext(stripTypeScriptTypes(readFileSync(new URL('../firmware/config.ts', import.meta.url), 'utf8'), { mode: 'transform' }), firmware);
+const device = (f, ...a) => vm.runInContext(`Config.${f}(${a.map(x => JSON.stringify(x)).join()})`, firmware);
+
+test('網頁與餵食器對設定的判斷、文字與檢查碼完全相同', () => {
+    assert.equal(device('text'), toText(defaults())); assert.equal(device('checksum'), checksum(toText(defaults())));
+    let seed = 1, accepted = 0; const rnd = n => (seed = seed * 48271 % 2147483647) % n;
+    for (let i = 0; i < 3000; i++) {
+        const c = Object.fromEntries(FIELDS.map(f => [f.key, rnd(40) ? f.low + rnd(f.high - f.low + 1) : f.high + 1 + rnd(3)]));
+        c.meals = Array.from({ length: rnd(30) ? 1 + rnd(4) : 5 }, () => rnd(1445));
+        const text = toText(c), ok = !invalid(c);
+        assert.equal(device('apply', text), ok, text);
+        if (ok) { accepted++; assert.equal(device('checksum'), checksum(text)); assert.deepEqual(fromText(text), c); }
+    }
+    assert(accepted > 500);
+});
+test('由回報與檢查碼還原完整設定', () => {
+    const c = { ...defaults(), open: 95, sound: 0, grams: 35, pulses: 4, meals: [480, 725, 1200] };
+    const report = readReport({ at: '2026-12-30T04:00:00Z', portions: 104, event: 10, lid: 4800725, bowl: 12009999, food: 9, knocks: 23, today: 0, temperature: checksum(toText({ ...c, paused: 1 })) });
+    assert.deepEqual([report.paused, report.pulses, report.meals, report.code, report.done], [1, 4, [480, 725, 1200], 3, 2]);
+    // 之後在機器上改過餐次也比對得到
+    const sent = [toText({ ...c, meals: [60], pulses: 1 }), 'junk'];
+    assert.deepEqual(resolveConfig(report, sent), { ...c, paused: 1, exact: true });
+    assert.equal(resolveConfig(report, []).exact, false); assert.equal(resolveConfig(null, sent), null);
+});
+test('指令內容轉換與檢查', () => {
+    assert.deepEqual(['feed', 'test', 'refresh', 'restart'].map(type => toCommand({ type })), ['F', 'T', 'U', 'R']);
+    assert.equal(toCommand({ type: 'feed', force: true }), 'F,1'); assert.equal(toCommand({ type: 'angle', angle: 90 }), 'A,90');
+    assert.equal(toCommand({ type: 'config', config: { ...defaults(), meals: [1080, 480] } }), `S,${toText(defaults())}`);
+    for (const bad of [{}, { type: 'x' }, { type: 'angle', angle: 181 }, { type: 'angle', angle: '9,F' }, { type: 'config' }, { type: 'config', config: { ...defaults(), pulses: '2,9' } }, { type: 'config', config: { ...defaults(), meals: [] } }])
+        assert.throws(() => toCommand(bad), RangeError);
+});
+
+test('後端：權限、登入、指令與錯誤處理，不洩漏金鑰', async () => {
+    assert.deepEqual(toEvents([{ entry_id: 1, created_at: 'x', field1: '2', field2: '1', field3: null, field4: '' }])[0],
+        { id: 1, at: 'x', portions: 2, event: 1, lid: null, bowl: null, food: null, knocks: null, today: null, temperature: null });
+    const real = globalThis.fetch; let allow = true, wrote = [], answer = '7', broken = false;
+    const env = { CHANNEL_ID: '1', CONTROL_CHANNEL_ID: '2', THINGSPEAK_KEY: 'READMAIN', CONTROL_READ_KEY: 'READCTL', CONTROL_WRITE_KEY: 'WRITECTL', CONTROL_PASSWORD: 'right', SESSION_SECRET: 's', LOGIN_LIMIT: { limit: async () => ({ success: allow }) } };
+    const call = (path, init) => worker.fetch(new Request(`https://x.test${path}`, init), env);
+    const post = (path, body, headers = {}) => call(path, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', ...headers } });
+    const text = toText(defaults());
+    globalThis.fetch = async (u, init) => {
+        if (broken) throw new Error('連線失敗');
+        if (String(u).endsWith('/update')) { wrote.push(new URLSearchParams(init.body).get('field1')); return new Response(answer); }
+        return Response.json({ feeds: String(u).includes('/channels/1/') ? [{ entry_id: 1, created_at: '2026-12-30T04:00:00Z', field1: '2', field2: '10', field3: '4801080', field4: '99999999', field5: '55', field6: '20', field7: '0', field8: String(checksum(text)) }] : [{ entry_id: 1, field1: `55,S,${text}` }] });
+    };
+    try {
+        clearMemo();
+        const view = await call('/api/state'), body = await view.text(); assert.equal(view.status, 200);
+        for (const k of ['READMAIN', 'READCTL', 'WRITECTL', 'right']) assert(!body.includes(k));
+        const st = JSON.parse(body); assert.equal(st.authed, false); assert.deepEqual(st.config, { ...defaults(), exact: true }); assert.deepEqual(st.replies, [{ id: 55, code: 0, done: 2 }]); assert.deepEqual(st.events, []);
+        // 沒登入不能下指令
+        assert.equal((await post('/api/command', { type: 'feed' })).status, 401);
+        assert.equal((await post('/api/command', { type: 'feed' }, { Cookie: `__Host-session=${Date.now() + 1e9}.${'0'.repeat(64)}` })).status, 401);
+        assert.equal(wrote.length, 0);
+        assert.equal((await post('/api/login', { password: 'wrong' })).status, 401); assert.equal((await post('/api/login', { password: 1 })).status, 401);
+        allow = false; assert.equal((await post('/api/login', { password: 'right' })).status, 429); allow = true;
+        const ok = await post('/api/login', { password: 'right' }), set = ok.headers.get('Set-Cookie'); assert.match(set, /HttpOnly; Secure; SameSite=Strict/);
+        const Cookie = set.split(';')[0];
+        assert.equal((await (await call('/api/state', { headers: { Cookie } })).json()).authed, true);
+        const sent = await post('/api/command', { type: 'feed' }, { Cookie }); assert.equal(sent.status, 200);
+        const { id } = await sent.json(), now = Math.floor((Date.now() + 8 * 3600e3 - Date.UTC(2000, 0, 1)) / 1000); assert(Math.abs(id - now) <= 1); assert.equal(wrote[0], `${id},F`);
+        assert.equal((await post('/api/command', { type: 'angle', angle: 999 }, { Cookie })).status, 400);
+        assert.equal((await post('/api/command', { type: 'feed' }, { Cookie, Origin: 'https://evil.test' })).status, 403);
+        assert.equal((await call('/api/command', { method: 'POST', body: '{"type":"feed"}', headers: { Cookie } })).status, 415);
+        answer = '0'; assert.equal((await post('/api/command', { type: 'feed' }, { Cookie })).status, 429);
+        // 換密碼後舊的登入失效
+        env.CONTROL_PASSWORD = 'new'; assert.equal((await post('/api/command', { type: 'feed' }, { Cookie })).status, 401); env.CONTROL_PASSWORD = 'right';
+        const [until, mac] = Cookie.split('=')[1].split('.'); assert.equal((await post('/api/command', { type: 'feed' }, { Cookie: `__Host-session=${Number(until) + 1}.${mac}` })).status, 401);
+        broken = true; clearMemo(); const bad = await call('/api/state'); assert.equal(bad.status, 502); assert(!(await bad.text()).includes('READ'));
+        assert.equal((await call('/api/other')).status, 404); assert.equal((await call('/api/state', { method: 'PUT' })).status, 405);
+    } finally { globalThis.fetch = real; }
+});

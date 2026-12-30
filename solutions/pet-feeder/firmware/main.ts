@@ -3,21 +3,13 @@
  * 份量是用電子秤事前校正的估算值，不是即時秤重。
  */
 
-// ---- 可以自行調整的設定 ----
-const DEFAULT_MEALS = [8 * 60, 18 * 60]  // 餵食時間 08:00、18:00，可在機器上修改
-const DEFAULT_PULSES = 2         // 每餐開閘次數，可在機器上修改
-const GRACE_MINUTES = 30         // 時間到卻不能餵時，最多等多久
-const MIN_GAP_MINUTES = 120      // 這段時間內餵過就不再餵
-const SERVO_CLOSED = 10          // 閘門關閉角度
-const SERVO_OPEN = 85            // 閘門開啟角度
-const OPEN_MS = 500              // 每次開閘時間
-const CLOSE_MS = 450             // 每次關閘後的等待時間
-const KNOCK_MG = 500             // 撞擊靈敏度，越小越敏感
+// ---- 固定的設定，其他設定在 config.ts，可從網頁修改 ----
 const KNOCK_HOLD_MS = 3000       // 被碰撞或抓扒後，要穩定多久才出料
 const TOUCH_STUCK_MS = 30000     // 觸摸訊號持續這麼久就當作沒接或故障，不再理會
 const WAIT_SAFE_MS = 10000       // 出料中途遇到異常，最多等多久
 const MAX_DRIFT_MINUTES = 5      // 連網校時後，再次校時最多允許差多少
 const STATUS_EVERY_MS = 600000   // 每 10 分鐘上傳一次狀態
+const COMMAND_TTL_MINUTES = 3    // 網頁指令超過這個時間就不執行
 
 // ---- 腳位，與 README 的接線表一致。P8、P15 由 Wi-Fi 模組使用 ----
 const PIN_SERVO = AnalogPin.P0
@@ -28,10 +20,12 @@ const PIN_TOUCH = DigitalPin.P14 // 觸摸模組被碰到 = 1
 const PIN_LID = DigitalPin.P16   // 上蓋磁鐵靠近磁簧開關 = 0
 
 // 上傳到 ThingSpeak 的事件代碼
-enum Kind { Status, Meal, Manual, Skipped, Missed, Blocked, Refused, Knock, Test }
+enum Kind { Status, Meal, Manual, Skipped, Missed, Blocked, Refused, Knock, Test, Wifi, Report }
 
-const plan = new Planner.Plan(DEFAULT_MEALS, GRACE_MINUTES, MIN_GAP_MINUTES)
-let pulses = DEFAULT_PULSES
+// 網頁指令的執行結果
+enum Result { Ok, Expired, Invalid, Recent, Lid, Bowl, Knocked, Food }
+
+const plan = new Planner.Plan(Config.meals, Config.grace(), Config.minGap())
 let today = 0       // 今天累計開閘次數
 let todayAt = 0     // 上面這個數字屬於哪一天
 let pressedA = false
@@ -47,6 +41,7 @@ let blockedSlot = -1
 let statusAt = 0
 let fedAt = -1      // 這次開機後最近一次出料的 runningTime，-1 表示沒有
 let shown = ""
+let lastCommand = settings.exists("cmd") ? settings.readNumber("cmd") : 0  // 最後執行的網頁指令編號
 let announced = false  // 第一次連上網時是否已上傳狀態
 
 function two(n: number): string {
@@ -74,11 +69,20 @@ function say(s: string) {
 function save() {
     settings.writeNumber("feed", plan.lastFeed)
     settings.writeNumber("meal", plan.lastMeal)
-    settings.writeNumber("pulses", pulses)
     settings.writeNumber("today", today)
     settings.writeNumber("day", todayAt)
-    settings.writeNumber("meal0", plan.meals[0])
-    settings.writeNumber("meal1", plan.meals[1])
+}
+
+// 設定改變後，更新排程並保存
+function configured() {
+    plan.meals = Config.meals
+    plan.grace = Config.grace()
+    plan.minGap = Config.minGap()
+    settings.writeString("cfg", Config.text())
+}
+
+function beep(frequency: number, ms: number) {
+    if (Config.sound()) music.playTone(frequency, ms)
 }
 
 function countToday(n: number) {
@@ -110,13 +114,22 @@ function record(kind: Kind, done: number) {
     knocks = 0
 }
 
+// 回報目前設定，並回覆網頁指令。欄位意義和一般事件不同，見 README
+function sendReport(id: number, result: Result, done: number) {
+    const m = Config.meals
+    const pair = (i: number) => (i < m.length ? m[i] : 9999) * 10000 + (i + 1 < m.length ? m[i + 1] : 9999)
+    countToday(0)
+    Net.pushFirst([Config.pulses() + (Config.paused() ? 100 : 0), Kind.Report, pair(0), pair(2),
+        id, done * 10 + result, today, Config.checksum()])
+}
+
 function moveGate(angle: number, wait: number) {
     pins.servoWritePin(PIN_SERVO, angle)
     basic.pause(wait)
 }
 
 function closeGate() {
-    moveGate(SERVO_CLOSED, CLOSE_MS)
+    moveGate(Config.closed(), Config.closeMs())
     pins.digitalWritePin(PIN_SERVO_OFF, 0)  // 停止控制訊號，避免馬達抖動發熱
 }
 
@@ -173,9 +186,9 @@ function waitSafe(): boolean {
 // 回傳實際開閘次數
 function dispense(): number {
     let done = 0
-    while (done < pulses && waitSafe()) {
-        show("" + (pulses - done) % 10)
-        moveGate(SERVO_OPEN, OPEN_MS)
+    while (done < Config.pulses() && waitSafe()) {
+        show("" + (Config.pulses() - done) % 10)
+        moveGate(Config.open(), Config.openMs())
         closeGate()
         done++
     }
@@ -183,18 +196,18 @@ function dispense(): number {
 }
 
 function report(done: number) {
-    if (done == pulses) {
+    if (done == Config.pulses()) {
         basic.showIcon(IconNames.Yes)
-        music.playTone(880, 150)
+        beep(880, 150)
     } else {
         basic.showIcon(IconNames.No)
-        music.playTone(262, 600)
+        beep(262, 600)
     }
     basic.pause(1000)
     shown = "*"
 }
 
-function feed(kind: Kind) {
+function feed(kind: Kind): number {
     const done = dispense()
     if (done > 0) {
         plan.fed(Clock.now())
@@ -204,6 +217,7 @@ function feed(kind: Kind) {
     }
     record(kind, done)
     report(done)
+    return done
 }
 
 function manualFeed() {
@@ -217,7 +231,7 @@ function manualFeed() {
     }
     if (problem() != "") {
         record(Kind.Blocked, 0)
-        music.playTone(262, 300)
+        beep(262, 300)
         return
     }
     feed(Kind.Manual)
@@ -230,7 +244,7 @@ function testFeed() {
         basic.pause(1000)
     }
     if (problem() != "") {
-        music.playTone(262, 300)
+        beep(262, 300)
         return
     }
     const done = dispense()
@@ -239,7 +253,7 @@ function testFeed() {
 }
 
 function showStatus() {
-    let s = hhmm(Clock.now()) + " NEXT " + hhmm(plan.next(Clock.now()))
+    let s = hhmm(Clock.now()) + " " + (Config.paused() ? "PAUSED" : "NEXT " + hhmm(plan.next(Clock.now())))
     if (plan.lastFeed >= 0) s += " LAST " + hhmm(plan.lastFeed)
     say(s + (Net.online() ? " WIFI" : " OFFLINE"))
 }
@@ -284,24 +298,95 @@ function setup() {
     const clock = manual ? askTime("NOW", Clock.now() % 1440) : 0
     const setAt = input.runningTime()
     if (clock < 0) return
-    const first = askTime("1", plan.meals[0])
-    if (first < 0) return
-    const second = askTime("2", plan.meals[1])
-    if (second < 0) return
-    const count = askDigit("P", pulses, 1, 20)
+    const times: number[] = []
+    for (let i = 0; i < Config.meals.length; i++) {
+        const t = askTime("" + (i + 1), Config.meals[i])
+        if (t < 0) return
+        if (times.indexOf(t) < 0) times.push(t)
+    }
+    const count = askDigit("P", Config.pulses(), 1, 20)
     if (count < 0) return
     if (manual && !Clock.fromNetwork()) {
         Clock.setManual((clock + Math.idiv(Clock.since(setAt), 60000)) % 1440)
     }
-    plan.meals = [first, second]
-    pulses = count
+    Config.meals = times
+    Config.values[1] = count
+    configured()
     plan.restart(Clock.now())
     save()
+    sendReport(0, Result.Ok, 0)
     basic.showIcon(IconNames.Yes)
     basic.pause(500)
 }
 
+function reason(p: string): Result {
+    return p == "L" ? Result.Lid : p == "B" ? Result.Bowl : p == "K" ? Result.Knocked : p == "F" ? Result.Food : Result.Ok
+}
+
+// 執行網頁指令，格式是「編號,種類,參數…」。編號是 2000-01-01 起算的台灣時間秒數，用來擋掉過期和重複的指令
+function runCommand(line: string) {
+    const p = line.split(",")
+    const id = parseInt(p[0])
+    if (p.length < 2 || !(id > lastCommand)) return
+    if (!Clock.fromNetwork() || Math.abs(Math.idiv(id, 60) - Clock.now()) > COMMAND_TTL_MINUTES) {
+        sendReport(id, Result.Expired, 0)
+        return
+    }
+    // 先保存再執行，重新開機後收到同一則指令也不會再做一次
+    lastCommand = id
+    settings.writeNumber("cmd", id)
+    const kind = p[1]
+    let result = Result.Ok
+    let done = 0
+    if (kind == "F" || kind == "T") {
+        const before = problem()
+        // F,1 是使用者在網頁上確認過要再餵一次
+        if (kind == "F" && p[2] != "1" && plan.recentlyFed(Clock.now())) {
+            result = Result.Recent
+            record(Kind.Refused, 0)
+        } else if (before != "") {
+            result = reason(before)
+            record(Kind.Blocked, 0)
+            beep(262, 300)
+        } else if (kind == "F") {
+            done = feed(Kind.Manual)
+        } else {
+            done = dispense()
+            record(Kind.Test, done)
+            report(done)
+        }
+        if (result == Result.Ok && done < Config.pulses()) result = reason(unsafe())
+    } else if (kind == "S") {
+        const at = line.indexOf(",S,")
+        if (Config.apply(line.substr(at + 3))) {
+            configured()
+            // 改設定不補餵已經過去的餐，但保留防重複紀錄
+            plan.lastMeal = Clock.now()
+            save()
+            closeGate()
+            basic.showIcon(IconNames.Yes)
+            shown = "*"
+        } else result = Result.Invalid
+    } else if (kind == "A") {
+        // 試轉角度，2 秒後回到關閉位置
+        const angle = p.length == 3 ? parseInt(p[2]) : -1
+        if (angle >= 0 && angle <= 180) {
+            moveGate(angle, 2000)
+            closeGate()
+        } else result = Result.Invalid
+    } else if (kind == "U") {
+        record(Kind.Status, 0)
+    } else if (kind == "R") {
+        control.reset()
+    } else result = Result.Invalid
+    sendReport(id, result, done)
+}
+
 function runSchedule() {
+    if (Config.paused()) {
+        plan.lastMeal = Clock.now()  // 恢復後不補餵暫停期間的餐
+        return
+    }
     const action = plan.poll(Clock.now())
     if (action == Planner.Action.Skip) {
         save()
@@ -309,7 +394,7 @@ function runSchedule() {
     } else if (action == Planner.Action.Missed) {
         save()
         record(Kind.Missed, 0)
-        music.playTone(262, 1000)
+        beep(262, 1000)
     } else if (action == Planner.Action.Feed) {
         if (problem() == "") {
             feed(Kind.Meal)
@@ -321,8 +406,8 @@ function runSchedule() {
         }
         if (Clock.since(lastAlarm) >= 60000) {
             lastAlarm = input.runningTime()
-            music.playTone(523, 200)
-            music.playTone(392, 400)
+            beep(523, 200)
+            beep(392, 400)
         }
     }
 }
@@ -360,10 +445,12 @@ function networkTime(seconds: number): boolean {
     if (!announced) {
         announced = true
         record(Kind.Status, 0)
+        sendReport(0, Result.Ok, 0)
     }
     return true
 }
 
+if (settings.exists("cfg") && Config.apply(settings.readString("cfg"))) configured()
 pins.setAudioPinEnabled(false)  // V2 的聲音預設也會送到 P0，會干擾伺服馬達
 pins.setPull(PIN_BOWL, PinPullMode.PullUp)
 pins.setPull(PIN_FOOD, PinPullMode.PullUp)
@@ -376,15 +463,13 @@ input.onButtonPressed(Button.B, function () { pressedB = true })
 input.onButtonPressed(Button.AB, function () { pressedAB = true })
 input.onLogoEvent(TouchButtonEvent.LongPressed, function () { pressedLogo = true })
 
-if (settings.exists("pulses")) pulses = settings.readNumber("pulses")
-if (settings.exists("meal0")) plan.meals = [settings.readNumber("meal0"), settings.readNumber("meal1")]
 Net.begin(networkTime)
 
 basic.forever(function () {
     Clock.tick()
     Net.tick()
     readTouch()
-    if (Math.abs(input.acceleration(Dimension.Strength) - 1023) > KNOCK_MG) disturbed()
+    if (Math.abs(input.acceleration(Dimension.Strength) - 1023) > Config.knock()) disturbed()
 
     if (pressedAB) setup()
     else if (pressedLogo) testFeed()
@@ -394,6 +479,9 @@ basic.forever(function () {
     pressedB = false
     pressedAB = false
     pressedLogo = false
+
+    const line = Net.command()
+    if (line != "") runCommand(line)
 
     // 沒有可信的時間就不自動餵食
     if (Clock.isSet()) {

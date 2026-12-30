@@ -7,6 +7,7 @@
     },
     "files": [
         "secrets.ts",
+        "config.ts",
         "planner.ts",
         "clock.ts",
         "net.ts",

@@ -1,0 +1,133 @@
+// 儀表板後端：讀取 ThingSpeak、驗證密碼、把網頁指令寫進控制 Channel。
+// 餵食器用 MQTT 訂閱控制 Channel，收到後執行並回報。所有 Key 都是 Worker secret。
+import { FIELDS, fromText, invalid, readReport, resolveConfig, toText } from './public/config.js';
+
+const API = 'https://api.thingspeak.com';
+const SESSION_DAYS = 30;
+const EPOCH = Date.UTC(2000, 0, 1) - 8 * 3600000;  // 指令編號：2000-01-01 起算的台灣時間秒數
+const encoder = new TextEncoder();
+const number = v => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+export function toEvents(feeds) {
+    return feeds.map(f => ({
+        id: f.entry_id, at: f.created_at,
+        portions: number(f.field1), event: number(f.field2), lid: number(f.field3), bowl: number(f.field4),
+        food: number(f.field5), knocks: number(f.field6), today: number(f.field7), temperature: number(f.field8),
+    })).filter(e => e.event !== null);
+}
+
+const reply = (body, status = 200, headers = {}) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers } });
+
+async function feeds(channel, key, query) {
+    const r = await fetch(`${API}/channels/${channel}/feeds.json?${query}&api_key=${key}`, { signal: AbortSignal.timeout(10000) });
+    const data = r.ok ? await r.json() : null;
+    if (!Array.isArray(data?.feeds)) throw new Error(`ThingSpeak 回應異常 ${r.status}`);
+    return data.feeds;
+}
+
+// 同一個執行個體內共用結果，很多人同時看也不會一直打 ThingSpeak
+let memo = { at: 0, value: null };
+export const clearMemo = () => { memo = { at: 0, value: null }; };
+function readState(env, maxAge) {
+    if (memo.value && Date.now() - memo.at < maxAge) return memo.value;
+    const value = Promise.all([
+        feeds(env.CHANNEL_ID, env.THINGSPEAK_KEY, 'days=7&results=8000'),
+        feeds(env.CONTROL_CHANNEL_ID, env.CONTROL_READ_KEY, 'results=100'),
+    ]).then(([main, control]) => {
+        const all = toEvents(main), reports = all.filter(e => e.event === 10).map(readReport);
+        const sent = control.map(f => String(f.field1 ?? '').match(/^\d+,S,(.+)$/)?.[1]).filter(Boolean).reverse();
+        const last = reports.at(-1) ?? null;
+        return { events: all.filter(e => e.event !== 10), seen: all.filter(e => e.event !== 9).at(-1)?.at ?? null,
+            config: resolveConfig(last, sent), replies: reports.filter(r => r.id > 0).slice(-20).map(({ id, code, done }) => ({ id, code, done })) };
+    });
+    memo = { at: Date.now(), value };
+    value.catch(() => { if (memo.value === value) clearMemo(); });
+    return value;
+}
+
+const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
+async function sign(env, text) {
+    const key = await crypto.subtle.importKey('raw', encoder.encode(`${env.SESSION_SECRET}:${env.CONTROL_PASSWORD}`), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return hex(await crypto.subtle.sign('HMAC', key, encoder.encode(text)));
+}
+function same(a, b) {
+    let diff = a.length ^ b.length;
+    for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ (b.charCodeAt(i) || 0);
+    return diff === 0;
+}
+async function signedIn(request, env) {
+    const m = (request.headers.get('Cookie') ?? '').match(/(?:^|;\s*)__Host-session=(\d+)\.([0-9a-f]{64})/);
+    return Boolean(m) && Number(m[1]) > Date.now() && same(m[2], await sign(env, `session ${m[1]}`));
+}
+const cookie = (value, age) => ({ 'Set-Cookie': `__Host-session=${value}; Path=/; Max-Age=${age}; HttpOnly; Secure; SameSite=Strict` });
+
+// 把網頁送來的內容轉成餵食器的指令，不合理時丟出錯誤說明
+export function toCommand(body) {
+    switch (body?.type) {
+        case 'feed': return body.force === true ? 'F,1' : 'F';
+        case 'test': return 'T';
+        case 'refresh': return 'U';
+        case 'restart': return 'R';
+        case 'angle':
+            if (!Number.isInteger(body.angle) || body.angle < 0 || body.angle > 180) throw new RangeError('角度要在 0 到 180 之間');
+            return `A,${body.angle}`;
+        case 'config': {
+            const c = Object.fromEntries([...FIELDS.map(f => f.key), 'meals'].map(k => [k, body.config?.[k]]));
+            const problem = invalid(c);
+            if (problem) throw new RangeError(problem);
+            return `S,${toText({ ...c, meals: [...c.meals].sort((a, b) => a - b) })}`;
+        }
+        default: throw new RangeError('不認得的指令');
+    }
+}
+
+async function post(request, env, path) {
+    // 只接受同網站送出的 JSON，其他網站無法代替使用者下指令
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== new URL(request.url).origin) return reply({ error: '來源不正確' }, 403);
+    if (!(request.headers.get('Content-Type') ?? '').startsWith('application/json')) return reply({ error: '格式不正確' }, 415);
+    const text = await request.text();
+    let body = null;
+    if (text.length < 2000) try { body = JSON.parse(text); } catch { /* 下面回報錯誤 */ }
+    if (!body || typeof body !== 'object') return reply({ error: '格式不正確' }, 400);
+
+    if (path === '/api/login') {
+        const { success } = await env.LOGIN_LIMIT.limit({ key: request.headers.get('CF-Connecting-IP') ?? 'local' });
+        if (!success) return reply({ error: '試太多次了，請等一分鐘' }, 429);
+        // 比對簽章而不是原文，長度和內容都不會影響比對時間
+        if (typeof body.password !== 'string' || !same(await sign(env, `password ${body.password}`), await sign(env, `password ${env.CONTROL_PASSWORD}`))) return reply({ error: '密碼不正確' }, 401);
+        const until = Date.now() + SESSION_DAYS * 86400000;
+        return reply({ ok: true }, 200, cookie(`${until}.${await sign(env, `session ${until}`)}`, SESSION_DAYS * 86400));
+    }
+    if (path === '/api/logout') return reply({ ok: true }, 200, cookie('', 0));
+    if (path === '/api/command') {
+        if (!await signedIn(request, env)) return reply({ error: '請先登入' }, 401);
+        let command;
+        try { command = toCommand(body); } catch (e) { return reply({ error: e.message }, 400); }
+        const id = Math.floor((Date.now() - EPOCH) / 1000);
+        const r = await fetch(`${API}/update`, { method: 'POST', body: new URLSearchParams({ api_key: env.CONTROL_WRITE_KEY, field1: `${id},${command}` }), signal: AbortSignal.timeout(10000) });
+        const entry = r.ok ? (await r.text()).trim() : '';
+        if (entry === '0') return reply({ error: '指令間隔要 15 秒，請稍等再按一次' }, 429);
+        if (!/^\d+$/.test(entry)) throw new Error(`寫入指令失敗 ${r.status}`);
+        clearMemo();
+        return reply({ id });
+    }
+    return reply({ error: 'not found' }, 404);
+}
+
+export default {
+    async fetch(request, env) {
+        const url = new URL(request.url);
+        try {
+            if (request.method === 'POST') return await post(request, env, url.pathname);
+            if (request.method !== 'GET') return reply({ error: 'method not allowed' }, 405);
+            if (url.pathname !== '/api/state') return reply({ error: 'not found' }, 404);
+            const authed = await signedIn(request, env);
+            const state = await readState(env, authed && url.searchParams.has('wait') ? 2000 : 10000);
+            return reply({ ...state, authed });
+        } catch (e) {
+            console.error(e.message);
+            return reply({ error: '暫時連不上 ThingSpeak' }, 502);
+        }
+    },
+};

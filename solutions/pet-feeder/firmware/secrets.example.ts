@@ -2,3 +2,8 @@
 const WIFI_SSID: string = ""        // Wi-Fi 名稱，必須是 2.4 GHz
 const WIFI_PASSWORD: string = ""    // Wi-Fi 密碼
 const THINGSPEAK_KEY: string = ""   // ThingSpeak 的 Write API Key，留空就跳過上傳
+// 從網頁控制用，留空就只上傳、不接收指令。ThingSpeak 的 Devices > MQTT 可取得
+const CONTROL_CHANNEL: string = ""  // 控制用的 Channel ID
+const MQTT_ID: string = ""
+const MQTT_USER: string = ""
+const MQTT_PASSWORD: string = ""
