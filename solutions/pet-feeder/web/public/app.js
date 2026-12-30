@@ -132,7 +132,7 @@ function render() {
     if (config?.paused && s.led === 'heart') { s.led = 'P'; s.headline = '已暫停'; }
     $('headline').textContent = s.headline;
     $('reported').textContent = !s.last ? '近 7 天沒有資料' : s.stale ? `最後回報在 ${ago(s.seenMs, now)}，以下是當時的狀態` : `${ago(s.seenMs, now)}回報${s.last.temperature === null ? '' : `，晶片 ${s.last.temperature}°C`}`;
-    $('reported').classList.toggle('live', streaming && !s.stale);
+    $('reported').classList.toggle('live', streaming && now - s.seenMs < 120000);
     drawFeeder(s); drawChecks(s); drawLog(s, now); drawCloud(state, now);
     if (view === 'history') drawChart(s.days);
     const next = nextMeal(config, now);
