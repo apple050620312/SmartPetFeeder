@@ -26,7 +26,7 @@ function run(reply, { ssid = 'home', key = 'KEY' } = {}) {
             writeLine: s => { r.sent.push(s); for (const l of reply(s, r.sent) || []) { line = l + '\r'; receive(); } },
         },
         basic: { pause() {}, showString: s => r.shown.push(s), showIcon: s => r.shown.push(s) },
-        input: { temperature: () => 24, lightLevel: () => 90, onButtonPressed: (b, f) => { r.on[b] = f; } },
+        input: { temperature: () => 24, onButtonPressed: (b, f) => { r.on[b] = f; } },
     });
     vm.runInContext(source, ctx);
     r.eval = s => vm.runInContext(s, ctx);
@@ -40,7 +40,7 @@ test('連線、校時、上傳都成功', () => {
     assert(r.sent.includes('AT+AP_SET?ssid=home&pwd=pass&AP=0='));
     assert.deepEqual(r.shown, ['1', '2', '10:47', '3', 'Yes']);
     assert.equal(r.sent.at(-1), 'AT+ThingSpeak?host=http://api.thingspeak.com/update&api_key=KEY'
-        + '&field1=647&field2=24&field3=90&field4=0&field5=0&field6=0&field7=0&field8=0=');
+        + '&field1=0&field2=9&field3=0&field4=0&field5=0&field6=0&field7=0&field8=24=');
 });
 test('各種失敗顯示對應代號', () => {
     assert.equal(run(good, { ssid: '' }).shown.at(-1), 'E0');

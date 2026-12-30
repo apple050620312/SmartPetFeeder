@@ -39,7 +39,8 @@ function runTest() {
         return
     }
     basic.showString("3")
-    Wifi.upload(THINGSPEAK_KEY, [minute, input.temperature(), input.lightLevel()])
+    // 欄位與餵食器相同，事件代碼 9 代表 Wi-Fi 測試
+    Wifi.upload(THINGSPEAK_KEY, [0, 9, 0, 0, 0, 0, 0, input.temperature()])
     basic.showIcon(IconNames.Yes)
 }
 

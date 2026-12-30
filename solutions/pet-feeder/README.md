@@ -98,7 +98,7 @@
 
 ## ThingSpeak
 
-登入 <https://thingspeak.mathworks.com>，把 Channel 的 8 個欄位照下表命名並勾選。Wi-Fi 測試用過的 Channel 可以沿用，先按 **Clear Channel** 清掉測試資料。
+登入 <https://thingspeak.mathworks.com>，把 Channel 的 8 個欄位照下表命名並勾選。Wi-Fi 測試共用這個 Channel。正式使用前可到 **Channel Settings** 按 **Clear Channel** 清掉測試資料。
 
 | 欄位 | 名稱 | 內容 |
 | --- | --- | --- |
@@ -117,7 +117,7 @@
 | 1 | 排程餵食 | 6 | 剛餵過，拒絕手動餵食 |
 | 2 | 手動餵食 | 7 | 被碰撞或抓扒 |
 | 3 | 剛餵過，跳過這餐 | 8 | 測試出料 |
-| 4 | 逾時，放棄這餐 | | |
+| 4 | 逾時，放棄這餐 | 9 | Wi-Fi 測試程式 |
 
 免費版限制每筆至少間隔 15 秒，程式設為 20 秒，連續事件會排隊送出。圖表時間是 ThingSpeak **收到**的時間，補傳的紀錄會比實際晚。模組不會確認是否送達，以網頁上的資料為準。
 

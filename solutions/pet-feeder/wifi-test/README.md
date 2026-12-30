@@ -7,7 +7,7 @@
 ## 準備 ThingSpeak
 
 1. 登入 <https://thingspeak.mathworks.com>，按 **New Channel**。
-2. Field 1 填 `minute`，Field 2 填 `temperature`，Field 3 填 `light`，勾選後存檔。
+2. 8 個欄位依序填 `portions`、`event`、`lid`、`bowl`、`food`、`knocks`、`today`、`temperature`，全部勾選後存檔。餵食器共用這個 Channel。
 3. 到 **API Keys** 頁籤，複製 **Write API Key**。
 
 模組的官方指令使用未加密的 HTTP，同一個網路上的人可能看到這組 Key，並寫入假資料。因此請開一個專用的 Channel，只用 **Write API Key**，不要填帳號密碼或其他 Key。專題結束或懷疑外洩時，在 API Keys 頁籤重新產生一組。
@@ -32,7 +32,7 @@
 | --- | --- | --- |
 | `1` | 正在連 Wi-Fi，最多約 30 秒 | |
 | `2`，接著顯示時間 | Wi-Fi 成功，抓到台灣時間 | |
-| `3`，最後打勾 | 資料已送出 | 到 ThingSpeak 確認圖表有新的點 |
+| `3`，最後打勾 | 資料已送出 | 到 ThingSpeak 確認有新的點，`event` 是 9、`temperature` 是晶片溫度 |
 | `E0` | 沒填 Wi-Fi 名稱 | 檢查 `secrets.ts` |
 | `E1` | 模組完全沒回應 | 檢查指撥開關 4、7 和 KSB039 供電 |
 | `E2` | 模組有回應，但連不上 Wi-Fi | 檢查名稱、密碼、2.4 GHz |
