@@ -48,7 +48,9 @@ namespace Net {
         if (line.indexOf("@#$@STIP$") >= 0) joined = true
         if (line.indexOf("@#$@TOPIC$") >= 0) {
             const at = line.indexOf("=")
-            if (at > 0 && commands.length < 5) commands.push(line.substr(at + 1))
+            // 只收簽章正確的指令，內容沒有加密的連線也無法假造
+            const text = at > 0 ? Auth.open(line.substr(at + 1)) : ""
+            if (text != "" && commands.length < 5) commands.push(text)
             return
         }
         if (step != Step.Timing || gotTime) return

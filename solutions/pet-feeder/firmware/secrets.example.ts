@@ -7,3 +7,4 @@ const CONTROL_CHANNEL: string = ""  // 控制用的 Channel ID
 const MQTT_ID: string = ""
 const MQTT_USER: string = ""
 const MQTT_PASSWORD: string = ""
+const CONTROL_SECRET: string = ""   // 指令簽章的金鑰，16 個小寫十六進位字，要和網站的 CONTROL_SECRET 相同

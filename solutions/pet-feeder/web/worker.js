@@ -1,5 +1,6 @@
 // 儀表板後端：讀取 ThingSpeak、驗證密碼、把網頁指令寫進控制 Channel。
 // 餵食器用 MQTT 訂閱控制 Channel，收到後執行並回報。所有 Key 都是 Worker secret。
+import { seal } from './auth.js';
 import { FIELDS, fromText, invalid, readReport, resolveConfig, toText } from './public/config.js';
 
 const API = 'https://api.thingspeak.com';
@@ -35,7 +36,7 @@ function readState(env, maxAge) {
         feeds(env.CONTROL_CHANNEL_ID, env.CONTROL_READ_KEY, 'results=100'),
     ]).then(([main, control]) => {
         const all = toEvents(main), reports = all.filter(e => e.event === 10).map(readReport);
-        const sent = control.map(f => String(f.field1 ?? '').match(/^\d+,S,(.+)$/)?.[1]).filter(Boolean).reverse();
+        const sent = control.map(f => String(f.field1 ?? '').match(/^\d+,S,([\d,]+)/)?.[1]).filter(Boolean).reverse();
         const last = reports.at(-1) ?? null;
         return { events: all.filter(e => e.event !== 10), seen: all.filter(e => e.event !== 9).at(-1)?.at ?? null,
             config: resolveConfig(last, sent), replies: reports.filter(r => r.id > 0).slice(-20).map(({ id, code, done }) => ({ id, code, done })) };
@@ -105,7 +106,7 @@ async function post(request, env, path) {
         let command;
         try { command = toCommand(body); } catch (e) { return reply({ error: e.message }, 400); }
         const id = Math.floor((Date.now() - EPOCH) / 1000);
-        const r = await fetch(`${API}/update`, { method: 'POST', body: new URLSearchParams({ api_key: env.CONTROL_WRITE_KEY, field1: `${id},${command}` }), signal: AbortSignal.timeout(10000) });
+        const r = await fetch(`${API}/update`, { method: 'POST', body: new URLSearchParams({ api_key: env.CONTROL_WRITE_KEY, field1: seal(`${id},${command}`, env.CONTROL_SECRET) }), signal: AbortSignal.timeout(10000) });
         const entry = r.ok ? (await r.text()).trim() : '';
         if (entry === '0') return reply({ error: '指令間隔要 15 秒，請稍等再按一次' }, 429);
         if (!/^\d+$/.test(entry)) throw new Error(`寫入指令失敗 ${r.status}`);

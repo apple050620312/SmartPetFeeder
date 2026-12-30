@@ -7,7 +7,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 
-const source = ['config.ts', 'planner.ts', 'clock.ts', 'net.ts', 'main.ts'].map(f =>
+const source = ['auth.ts', 'config.ts', 'planner.ts', 'clock.ts', 'net.ts', 'main.ts'].map(f =>
     stripTypeScriptTypes(readFileSync(join(__dirname, '../firmware', f), 'utf8'), { mode: 'transform' })).join('\n');
 const MIN = 60000;
 const two = n => String(n).padStart(2, '0');
@@ -35,7 +35,7 @@ function boot({ ssid = '', key = 'KEY', store = {}, tick = 0, module = null, mqt
     const ctx = vm.createContext({
         Math: Object.assign(Object.create(Math), { idiv: (a, c) => Math.trunc(a / c) }),
         WIFI_SSID: ssid, WIFI_PASSWORD: 'pass', THINGSPEAK_KEY: key,
-        CONTROL_CHANNEL: '77', MQTT_ID: mqtt, MQTT_USER: mqtt, MQTT_PASSWORD: 'mqttpass',
+        CONTROL_CHANNEL: '77', MQTT_ID: mqtt, MQTT_USER: mqtt, MQTT_PASSWORD: 'mqttpass', CONTROL_SECRET: '0011223344556677',
         control: { reset: () => { b.resets = (b.resets || 0) + 1; } },
         AnalogPin: enums, DigitalPin: enums, SerialPin: enums, BaudRate: enums, Delimiters: enums, Button: enums,
         IconNames: enums, PinPullMode: enums, TouchButtonEvent: enums, Dimension: enums,
@@ -69,6 +69,8 @@ function boot({ ssid = '', key = 'KEY', store = {}, tick = 0, module = null, mqt
     b.reports = ctx.reports = [];
     ctx.log = f => b.logs.push(`${b.eval('Clock.isSet() ? hhmm(Clock.now()) : "--:--"')},${b.eval(`Kind[${f[1]}]`)},${f[0]}`);
     b.receive = s => { line = s + '\r'; receive(); };
+    // 送來一則簽章正確的指令
+    b.command = text => b.receive(`@#$@TOPIC$channels/77/subscribe/fields/field1=${text};${b.eval(`Auth.tag(${JSON.stringify(text)}, CONTROL_SECRET)`)}`);
     b.eval('{ const push = Net.push; Net.push = f => { log(f); push(f); }; const first = Net.pushFirst; Net.pushFirst = f => { reports.push(f); first(f); }; }');
     b.run = ms => { const end = b.t + ms; while (b.t < end) frame(); };
     b.press = k => { b.on[k](); frame(); };
@@ -253,7 +255,7 @@ let seq = 0;
 function remote(b, body, late = 0) {
     const id = T0 + b.eval('Clock.now() % 1440') * 60 + (++seq % 60) - late;
     b.eval(`lastCommand = Math.min(lastCommand, ${id - 1})`);
-    b.receive(`@#$@TOPIC$channels/77/subscribe/fields/field1=${id},${body}`);
+    b.command(`${id},${body}`);
     b.run(1000);
     const q = b.reports.filter(x => x[4] === id).at(-1);
     return q && [q[5] % 10, Math.floor(q[5] / 10), q];
@@ -304,16 +306,22 @@ test('暫停期間不自動餵食，恢復後不補餵，手動仍可用', () =>
 test('過期、重複與未知的指令不執行', () => {
     const b = linked(12 * 60);
     assert.equal(remote(b, 'F', 600)[0], 1); assert.equal(b.opened, 0); assert.equal(remote(b, 'X')[0], 2);
-    const [, , f] = remote(b, 'F'); b.receive(`@#$@TOPIC$x=${f[4]},F,1`); b.run(1000); assert.equal(b.opened, 2);
-    for (const junk of ['@#$@TOPIC$x=', '@#$@TOPIC$x=abc,F', '@#$@TOPIC$x', '@#$@TOPIC$x=5']) { b.receive(junk); b.run(500); }
+    const [, , f] = remote(b, 'F'); b.command(`${f[4]},F,1`); b.run(1000); assert.equal(b.opened, 2);
+    for (const junk of ['', 'abc,F', '5']) { b.command(junk); b.run(500); }
     assert.equal(b.opened, 2);
+});
+test('簽章不正確的指令一律不理會', () => {
+    const b = linked(12 * 60), id = T0 + 12 * 3600 + 120, good = `${id},F`, sign = t => b.eval(`Auth.tag('${t}', CONTROL_SECRET)`), n = b.reports.length;
+    for (const line of ['', '=', good, `${good};`, `${good};0.0`, `${id},F,1;${sign(good)}`, `${good};${sign(good)}0`, `${good};${b.eval(`Auth.tag('${good}', '0011223344556678')`)}`]) { b.receive(`@#$@TOPIC$x=${line}`); b.run(500); }
+    assert.equal(b.opened, 0); assert.equal(b.reports.length, n);
+    b.receive('@#$@TOPIC$x'); b.receive(`@#$@TOPIC$x=${good};${sign(good)}`); b.run(500); assert.equal(b.opened, 2);
 });
 test('重新開機後不會重做同一則指令', () => {
     const store = {}, b = linked(12 * 60, { store }), [, , f] = remote(b, 'F,1'); assert.equal(b.opened, 2);
-    const again = linked(12 * 60, { store }); again.receive(`@#$@TOPIC$x=${f[4]},F,1`); again.run(1000);
+    const again = linked(12 * 60, { store }); again.command(`${f[4]},F,1`); again.run(1000);
     assert.equal(again.opened, 0);
     // 編號不合理的指令不能卡住之後的指令
-    again.receive('@#$@TOPIC$x=9999999999,F'); again.run(1000); assert.equal(remote(again, 'U')[0], 0);
+    again.command('9999999999,F'); again.run(1000); assert.equal(remote(again, 'U')[0], 0);
 });
 test('試轉角度後回到關閉位置，更新狀態與重新啟動', () => {
     const b = linked(12 * 60);

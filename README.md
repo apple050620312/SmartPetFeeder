@@ -2,7 +2,7 @@
 
 用 micro:bit V2 和 KSB039 做的餵食器：上網校時、定時定量出料，並把紀錄傳到 ThingSpeak，也能從網頁控制。上蓋沒關、食碗不在、沒有飼料或機身被抓扒時不出料。
 
-**網頁控制台：<https://smartpetfeeder.apple050620312.workers.dev>**
+**網頁控制台：<https://petfeeder.sange.ge>**
 
 任何人都能查看狀態與紀錄，輸入密碼登入後可以遠端餵食、調整時間與份量。
 

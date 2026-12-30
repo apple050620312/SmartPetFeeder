@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { describe, summarize, ago } from '../web/public/model.js';
 import worker, { clearMemo, toCommand, toEvents } from '../web/worker.js';
+import { seal, tag } from '../web/auth.js';
 import { FIELDS, checksum, defaults, fromText, invalid, readReport, resolveConfig, toText } from '../web/public/config.js';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -64,6 +65,16 @@ test('網頁與餵食器對設定的判斷、文字與檢查碼完全相同', ()
     }
     assert(accepted > 500);
 });
+test('簽章符合公開的測試值，網頁與餵食器算法相同', () => {
+    const ctx = vm.createContext({ CONTROL_SECRET: '' });
+    vm.runInContext(stripTypeScriptTypes(readFileSync(new URL('../firmware/auth.ts', import.meta.url), 'utf8'), { mode: 'transform' }), ctx);
+    const key = '0001020304050607', device = (t, k) => vm.runInContext(`Auth.tag(${JSON.stringify(t)}, '${k}')`, ctx);
+    // HalfSipHash 官方測試值，輸入為空、00、00 01
+    const words = [[0xa9, 0x35, 0x9f, 0x5b], [0x27, 0x47, 0x5a, 0xb8], [0xfa, 0x62, 0xa6, 0x03]];
+    ['', '\0', '\0\x01'].forEach((t, i) => { const [a, b, c, d] = words[i], want = `${d * 256 + c}.${b * 256 + a}`; assert.equal(tag(t, key), want); assert.equal(device(t, key), want); });
+    for (let i = 0; i < 300; i++) { const t = '820000000,S,0,2,30,120,'.repeat(4).slice(0, i % 90) + i, k = tag(t, key).replace('.', '').padStart(16, 'a').slice(-16); assert.equal(tag(t, k), device(t, k)); }
+    assert.throws(() => seal('1,F', undefined));
+});
 test('由回報與檢查碼還原完整設定', () => {
     const c = { ...defaults(), open: 95, sound: 0, grams: 35, pulses: 4, meals: [480, 725, 1200] };
     const report = readReport({ at: '2026-12-30T04:00:00Z', portions: 104, event: 10, lid: 4800725, bowl: 12009999, food: 9, knocks: 23, today: 0, temperature: checksum(toText({ ...c, paused: 1 })) });
@@ -85,14 +96,14 @@ test('後端：權限、登入、指令與錯誤處理，不洩漏金鑰', async
     assert.deepEqual(toEvents([{ entry_id: 1, created_at: 'x', field1: '2', field2: '1', field3: null, field4: '' }])[0],
         { id: 1, at: 'x', portions: 2, event: 1, lid: null, bowl: null, food: null, knocks: null, today: null, temperature: null });
     const real = globalThis.fetch; let allow = true, wrote = [], answer = '7', broken = false;
-    const env = { CHANNEL_ID: '1', CONTROL_CHANNEL_ID: '2', THINGSPEAK_KEY: 'READMAIN', CONTROL_READ_KEY: 'READCTL', CONTROL_WRITE_KEY: 'WRITECTL', CONTROL_PASSWORD: 'right', SESSION_SECRET: 's', LOGIN_LIMIT: { limit: async () => ({ success: allow }) } };
+    const env = { CHANNEL_ID: '1', CONTROL_CHANNEL_ID: '2', THINGSPEAK_KEY: 'READMAIN', CONTROL_READ_KEY: 'READCTL', CONTROL_WRITE_KEY: 'WRITECTL', CONTROL_SECRET: '0011223344556677', CONTROL_PASSWORD: 'right', SESSION_SECRET: 's', LOGIN_LIMIT: { limit: async () => ({ success: allow }) } };
     const call = (path, init) => worker.fetch(new Request(`https://x.test${path}`, init), env);
     const post = (path, body, headers = {}) => call(path, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', ...headers } });
     const text = toText(defaults());
     globalThis.fetch = async (u, init) => {
         if (broken) throw new Error('連線失敗');
         if (String(u).endsWith('/update')) { wrote.push(new URLSearchParams(init.body).get('field1')); return new Response(answer); }
-        return Response.json({ feeds: String(u).includes('/channels/1/') ? [{ entry_id: 1, created_at: '2026-12-30T04:00:00Z', field1: '2', field2: '10', field3: '4801080', field4: '99999999', field5: '55', field6: '20', field7: '0', field8: String(checksum(text)) }] : [{ entry_id: 1, field1: `55,S,${text}` }] });
+        return Response.json({ feeds: String(u).includes('/channels/1/') ? [{ entry_id: 1, created_at: '2026-12-30T04:00:00Z', field1: '2', field2: '10', field3: '4801080', field4: '99999999', field5: '55', field6: '20', field7: '0', field8: String(checksum(text)) }] : [{ entry_id: 1, field1: seal(`55,S,${text}`, '0011223344556677') }] });
     };
     try {
         clearMemo();
@@ -109,7 +120,7 @@ test('後端：權限、登入、指令與錯誤處理，不洩漏金鑰', async
         const Cookie = set.split(';')[0];
         assert.equal((await (await call('/api/state', { headers: { Cookie } })).json()).authed, true);
         const sent = await post('/api/command', { type: 'feed' }, { Cookie }); assert.equal(sent.status, 200);
-        const { id } = await sent.json(), now = Math.floor((Date.now() + 8 * 3600e3 - Date.UTC(2000, 0, 1)) / 1000); assert(Math.abs(id - now) <= 1); assert.equal(wrote[0], `${id},F`);
+        const { id } = await sent.json(), now = Math.floor((Date.now() + 8 * 3600e3 - Date.UTC(2000, 0, 1)) / 1000); assert(Math.abs(id - now) <= 1); assert.equal(wrote[0], seal(`${id},F`, '0011223344556677'));
         assert.equal((await post('/api/command', { type: 'angle', angle: 999 }, { Cookie })).status, 400);
         assert.equal((await post('/api/command', { type: 'feed' }, { Cookie, Origin: 'https://evil.test' })).status, 403);
         assert.equal((await call('/api/command', { method: 'POST', body: '{"type":"feed"}', headers: { Cookie } })).status, 415);
