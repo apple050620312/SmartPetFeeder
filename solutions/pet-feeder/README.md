@@ -127,13 +127,12 @@ Key 會以未加密的 HTTP 傳送，請用專用的 Channel，詳見 [`wifi-tes
 
 ## 網頁控制
 
-網頁 → Cloudflare Worker（檢查登入）→ ThingSpeak 控制用 Channel → MQTT → 餵食器 → 回報結果到主 Channel。
+網頁 → Cloudflare Worker（檢查登入）→ 餵食器下次連線時帶回 → 執行後直接回報。
 
-1. 在 ThingSpeak 建立第二個不公開的 Channel，Field 1 命名為 `command`。
-2. 到 **Devices > MQTT** 新增裝置，只授權**訂閱**這個 Channel。密碼只會顯示一次。
-3. 把 Channel ID、Client ID、Username、Password 填進 `firmware/secrets.ts`。留空就只上傳，不接收指令。
+**ThingSpeak 只保存長期紀錄，即時狀態和控制都走自己的通道**，所以不受 ThingSpeak 每 15 秒一筆的限制。
 
-4. 產生 16 個小寫十六進位字當作簽章金鑰，填進 `firmware/secrets.ts` 的 `CONTROL_SECRET`，網站的 `web/.dev.vars` 也填同一組：
+1. 照 [`web/README.md`](web/README.md) 佈署網站，把網址填進 `firmware/secrets.ts` 的 `LIVE_URL`，例如 `http://名稱.帳號.workers.dev/u`。模組只能用 `http`，自訂網域會轉到 `https`，所以要用 `workers.dev` 的網址。
+2. 產生 16 個小寫十六進位字當作簽章金鑰，填進 `firmware/secrets.ts` 的 `CONTROL_SECRET`，網站的 `web/.dev.vars` 也填同一組：
 
    ```powershell
    node -e "console.log(require('crypto').randomBytes(8).toString('hex'))"
@@ -149,7 +148,7 @@ Key 會以未加密的 HTTP 傳送，請用專用的 Channel，詳見 [`wifi-tes
 | `A,角度` | 試轉 2 秒後關閉 |
 | `U`、`R` | 回報狀態、重新開機 |
 
-執行後上傳代碼 10：
+執行後把代碼 10 直接送到網站，不存進 ThingSpeak：
 
 | 欄位 | 內容 |
 | --- | --- |
@@ -159,26 +158,26 @@ Key 會以未加密的 HTTP 傳送，請用專用的 Channel，詳見 [`wifi-tes
 | Field 6 | 開閘次數乘 10 加結果代碼：0 完成、1 過期、2 無效、3 剛餵過、4 上蓋、5 食碗、6 抓扒、7 沒飼料 |
 | Field 8 | 設定的檢查碼，網頁用來確認雙方設定相同 |
 
-### 快速通道
+### 自有通道
 
-ThingSpeak 免費版每 15 秒才能寫一筆，所以餵食器另外把狀態和指令結果直接送到網站，網站再即時推給開著的網頁。長期紀錄和指令仍然走 ThingSpeak。
-
-- 上蓋、食碗或飼料改變約 0.3 秒後送出，沒有變化時每 30 秒送一次；2 分鐘沒消息就顯示離線。
-- 沿用模組上傳 ThingSpeak 的指令，只換網址：`http://網站/u?api_key=編號.簽章&field1=…&field8=…`。編號是台灣時間秒數，只增不減。簽章的內容是 `s,編號,八個欄位`，用同一個 `CONTROL_SECRET`。
-- 網址填在 `firmware/secrets.ts` 的 `LIVE_URL`。模組只能用 `http`，自訂網域會轉到 `https`，所以要用 `workers.dev` 的網址。
-- 快速通道中斷時，網頁自動改看 ThingSpeak 的資料。
+- 餵食器每 5 秒連一次網站，送出目前狀態。上蓋、食碗或飼料改變時，約 0.3 秒後就送。2 分鐘沒消息，網頁顯示離線。
+- 沿用模組上傳 ThingSpeak 的指令，只換網址：`http://網站/u`，`api_key` 是 `編號.簽章`，加上八個欄位。編號是台灣時間秒數，只增不減。簽章的內容是 `s,編號,八個欄位`，用同一個 `CONTROL_SECRET`。
+- 網站回應 `@#$@LIVE$=編號`，有等待中的指令就接著放 `/指令;簽章`。模組會把回應原樣交給 micro:bit。
+- 沒收到結果的指令，下次連線會再給，最多 4 次、2 分 30 秒。餵食器會略過執行過的編號，不會重複餵食。
+- 指令結果沒送到時最多送 3 次。連續 12 次連不上網站就重新校時，確認網路是否正常，必要時重新連線。
+- 網站中斷時不能遠端控制，但定時餵食和 ThingSpeak 紀錄照常。ThingSpeak 中斷時，即時狀態和控制照常。
 
 ### 限制
 
-- 兩則指令至少要隔 15 秒，這是 ThingSpeak 的限制。
+- 最多同時有 5 則等待中的指令。
 - 套用設定或暫停後，已經過去的餐不會補餵。
-- MQTT 和上傳一樣沒有加密。能監聽網路的人看得到指令內容，但沒有簽章金鑰就無法假造，餵食器收過的指令也不能重送。能控制網路連線的人仍可能擋掉指令、在假造校時後讓被擋下的指令晚點執行，或假造上傳到 ThingSpeak 的紀錄；延後執行的指令一樣要通過感測器檢查。
+- 餵食器到網站的連線沒有加密。能監聽網路的人看得到指令內容，但沒有簽章金鑰就無法假造，餵食器收過的指令也不能重送。能控制網路連線的人仍可能擋掉指令、在假造校時後讓被擋下的指令晚點執行，或假造上傳到 ThingSpeak 的紀錄；延後執行的指令一樣要通過感測器檢查。
 
 ## 燒錄
 
 HEX 裡有你的 Wi-Fi 密碼，所以不附現成檔案，要自己編譯。
 
-1. 把 `firmware/secrets.example.ts` 複製成 `firmware/secrets.ts`，填入 Wi-Fi 名稱、密碼和 Write API Key。要從網頁控制，再填入上一節的 MQTT 資料。
+1. 把 `firmware/secrets.example.ts` 複製成 `firmware/secrets.ts`，填入 Wi-Fi 名稱、密碼和 Write API Key。要從網頁控制，再填入上一節的 `LIVE_URL` 和 `CONTROL_SECRET`。
 2. 在 `firmware/` 執行 `npx makecode build`。
 3. 把 micro:bit 從 KSB039 拔下來，用 USB 線接電腦，將 `built/binary.hex` 拖進 `MICROBIT` 磁碟。
 4. 插回 KSB039，由上方的 Micro USB 孔供電。
@@ -272,7 +271,7 @@ HEX 裡有你的 Wi-Fi 密碼，所以不附現成檔案，要自己編譯。
 
 斷網要等下一次每小時校時失敗才會發現，所以測試 11 關掉熱點後，螢幕可能仍是大愛心，這段期間送出的紀錄會遺失。要測補傳，先等螢幕變成小愛心。
 
-程式邏輯另有 65 項電腦模擬測試（餵食器 43 項、Wi-Fi 測試 5 項、網頁 17 項），在這個資料夾執行：
+程式邏輯另有 68 項電腦模擬測試（餵食器 45 項、Wi-Fi 測試 5 項、網頁 18 項），在這個資料夾執行：
 
 ```powershell
 node --test tests/feeder.test.cjs tests/wifi.test.cjs tests/web.test.mjs
@@ -291,7 +290,7 @@ node --test tests/feeder.test.cjs tests/wifi.test.cjs tests/web.test.mjs
 | 一直顯示 `F` | 飼料太遠、顏色太深 | 重新校正紅外線模組 |
 | 沒有飼料也不顯示 `F` | 桶壁反光 | 開孔直接照射，或降低靈敏度 |
 | 一直顯示 `K` | 機身持續晃動，或觸摸模組一直被碰到 | 斷電拔掉 P14 的三條線，再供電判斷是哪一種，再加固機身、在網頁調高「碰撞門檻」，或移動觸摸模組 |
-| 網頁一直沒有收到回應 | MQTT 資料填錯、兩邊的 `CONTROL_SECRET` 不同，或餵食器剛好斷線 | 等 10 分鐘會自動重新訂閱；仍然不行就檢查 `secrets.ts` 並重新燒錄 |
+| 網頁一直沒有收到回應 | `LIVE_URL` 填錯、兩邊的 `CONTROL_SECRET` 不同，或餵食器剛好斷線 | 等幾分鐘會自動重新連線；仍然不行就檢查 `secrets.ts` 並重新燒錄 |
 | 蓋上蓋子仍顯示 `L` | 磁鐵太遠或方向不對 | 看模組的燈，移動或轉動磁鐵 |
 
 序列埠由 Wi-Fi 模組使用，不能再用電腦的序列監看除錯，事件請看 ThingSpeak。

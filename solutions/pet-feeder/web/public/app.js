@@ -154,9 +154,9 @@ function render() {
     }
 }
 
-async function refresh(wait = false) {
+async function refresh() {
     try {
-        const r = await fetch(wait ? '/api/state?wait=1' : '/api/state');
+        const r = await fetch('/api/state');
         if (!r.ok) throw new Error();
         state = await r.json();
         $('error').hidden = true;
@@ -175,7 +175,7 @@ function watch() {
     const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live`);
     ws.addEventListener('message', m => {
         const e = JSON.parse(m.data);
-        if (e.event === 10) { refresh(true); return; }
+        if (e.event === 10) { refresh(); return; }
         if (!state) return;
         state.live = e;
         render();

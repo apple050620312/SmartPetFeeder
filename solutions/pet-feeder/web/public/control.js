@@ -62,7 +62,7 @@ export function createControl({ $, el, svg, refresh }) {
             // 重新啟動不會回覆編號，等它重新連線
             if (kind === 'restart') { say('已送出，餵食器約一分鐘後重新連線'); return; }
             pending = { id, kind, until: Date.now() + WAIT_MS };
-            say('已送出，等待餵食器回應，通常在 30 秒內', true);
+            say('已送出，等待餵食器回應，通常在 10 秒內', true);
             setTimeout(poll, 2500);
         } catch (e) {
             say(e.message);
@@ -72,7 +72,7 @@ export function createControl({ $, el, svg, refresh }) {
 
     async function poll() {
         if (!pending) return;
-        await refresh(true);
+        await refresh();
         if (pending) setTimeout(poll, 2500);
     }
 

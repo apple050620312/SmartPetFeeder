@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { describe, summarize, ago, duration, nextMeal } from '../web/public/model.js';
-import { Live } from '../web/live.js';
+import { Live, nextCommand } from '../web/live.js';
 import worker, { clearMemo, combine, mergeFeeds, toCommand, toEvents } from '../web/worker.js';
 import { seal, tag } from '../web/auth.js';
 import { FIELDS, checksum, defaults, fromText, invalid, readReport, resolveConfig, toText } from '../web/public/config.js';
@@ -93,44 +93,53 @@ test('7 天份的資料還沒更新時，仍看得到最近的回覆', () => {
 });
 test('多人同時查看時只查一次，失敗後暫停幾秒再試', async () => {
     const realFetch = globalThis.fetch, realNow = Date.now; let now = NOW, calls = 0, fail = false, release = null;
-    const env = { CHANNEL_ID: '1', CONTROL_CHANNEL_ID: '2' }, view = async () => (await worker.fetch(new Request('https://x.test/api/state'), env)).status;
+    const env = { CHANNEL_ID: '1' }, view = async () => (await worker.fetch(new Request('https://x.test/api/state'), env)).status;
     Date.now = () => now;
     globalThis.fetch = async () => { calls++; if (fail) throw new Error('連線失敗'); if (release) await release; return Response.json({ feeds: [] }); };
     try {
-        clearMemo(); assert.equal(await view(), 200); assert.equal(calls, 3);
-        await Promise.all(Array.from({ length: 20 }, view)); assert.equal(calls, 3);
+        clearMemo(); assert.equal(await view(), 200); assert.equal(calls, 2);
+        await Promise.all(Array.from({ length: 20 }, view)); assert.equal(calls, 2);
         // 資料過期，第一個人還在查的時候，其他人先拿上一份
         now += 11000; let open; release = new Promise(r => { open = r; });
         const first = view(); await new Promise(r => setImmediate(r));
-        assert.deepEqual(new Set(await Promise.all(Array.from({ length: 20 }, view))), new Set([200])); assert.equal(calls, 6);
+        assert.deepEqual(new Set(await Promise.all(Array.from({ length: 20 }, view))), new Set([200])); assert.equal(calls, 4);
         open(); assert.equal(await first, 200); release = null;
-        now += 11000; fail = true; assert.equal(await view(), 502); assert.equal(calls, 9);
-        assert.equal(await view(), 502); assert.equal(calls, 9);
-        now += 4000; fail = false; assert.equal(await view(), 200); assert.equal(calls, 12);
+        now += 11000; fail = true; assert.equal(await view(), 502); assert.equal(calls, 6);
+        assert.equal(await view(), 502); assert.equal(calls, 6);
+        now += 4000; fail = false; assert.equal(await view(), 200); assert.equal(calls, 8);
     } finally { globalThis.fetch = realFetch; Date.now = realNow; clearMemo(); }
 });
-test('快速通道的狀態優先，中斷時改用 ThingSpeak', () => {
+test('自有通道的狀態優先，中斷時改用 ThingSpeak', () => {
     const iso = ms => new Date(NOW - ms).toISOString(), live = ms => ({ at: iso(ms), portions: 0, event: 0, lid: 0, bowl: 1, food: 1, knocks: 0, today: 0, temperature: 25 });
     const old = [ev(iso(600e3), 0)], late = [ev(iso(5e3), 0)];
     assert.equal(summarize(old, NOW, null, live(1000)).headline, '上蓋沒關好');
     // 剛寫進 ThingSpeak 的可能是排隊中的舊狀態
     assert.equal(summarize(late, NOW, null, live(20e3)).headline, '上蓋沒關好');
     assert.equal(summarize(old, NOW, null, live(130e3)).stale, true);
-    // 快速通道壞掉，但 ThingSpeak 還有資料
+    // 自有通道壞掉，但 ThingSpeak 還有資料
     const s = summarize([ev(iso(300e3), 0)], NOW, null, live(3600e3)); assert.equal(s.stale, false); assert.equal(s.headline, '準備好了');
 });
-test('快速通道的保存、推送與合併', async () => {
+test('自有通道的保存、推送與合併', async () => {
     const store = new Map(), got = [], ctx = { storage: { get: async k => structuredClone(store.get(k)), put: async (k, v) => { store.set(k, structuredClone(v)); } }, getWebSockets: () => [{ send: x => got.push(JSON.parse(x)) }, { send() { throw new Error('離線'); } }] };
     const text = toText({ ...defaults(), open: 95 }), post = (o, path, body) => o.fetch(new Request(`https://live${path}`, { method: 'POST', body }));
     const status = { seq: 5, at: '2026-12-30T04:00:00Z', portions: 0, event: 0, lid: 1, bowl: 1, food: 1, knocks: 0, today: 0, temperature: 25 };
-    const report = { seq: 6, at: '2026-12-30T04:00:01Z', portions: 2, event: 10, lid: 4801080, bowl: 99999999, food: 55, knocks: 5, today: 0, temperature: checksum(text) };
-    let o = new Live(ctx); await post(o, '/sent', text); assert.equal((await post(o, '/push', JSON.stringify(status))).status, 200); await post(o, '/push', JSON.stringify(report));
+    let o = new Live(ctx); const at = Date.parse(status.at), id = (await (await post(o, '/command', JSON.stringify({ text: `S,${text}`, now: at }))).json()).id;
+    const report = { seq: 6, at: '2026-12-30T04:00:01Z', portions: 2, event: 10, lid: 4801080, bowl: 99999999, food: id, knocks: 5, today: 0, temperature: checksum(text) };
+    const first = await post(o, '/push', JSON.stringify(status)); assert.equal((await first.json()).next, `${id},S,${text}`); await post(o, '/push', JSON.stringify(report));
     assert.equal((await post(o, '/push', JSON.stringify(status))).status, 409); assert.equal(got.length, 2);
     o = new Live(ctx); const quick = await (await o.fetch(new Request('https://live/'))).json();
-    assert.deepEqual(quick.replies, [{ id: 55, code: 5, done: 0 }]); assert.equal(quick.status.seq, 5);
-    const stale = { events: [], seen: null, report: readReport({ ...report, at: '2026-12-30T04:00:20Z', food: 0, temperature: 1 }), sent: [], replies: [{ id: 54, code: 0, done: 0 }] };
-    const m = combine(stale, quick); assert.equal(m.config.exact, true); assert.equal(m.config.open, 95); assert.deepEqual(m.replies.map(x => x.id), [54, 55]);
-    assert.equal(combine(stale, null).config.exact, false); assert.equal(combine({ ...stale, report: null }, null).config, null);
+    assert.deepEqual(quick.replies, [{ id, code: 5, done: 0 }]); assert.equal(quick.status.seq, 5);
+    assert.deepEqual(quick.queue, []);  // 收到結果後不再給
+    const base = { events: [], seen: null, cloud: null }, m = combine(base, quick); assert.equal(m.config.exact, true); assert.equal(m.config.open, 95); assert.deepEqual(m.replies.map(x => x.id), [id]);
+    assert.equal(combine(base, null).config, null); assert.equal(combine(base, { ...quick, sent: [] }).config.exact, false);
+});
+test('等待中的指令：沒收到結果會再給，有次數和時間限制，重新啟動只給一次', async () => {
+    const q = (...c) => ({ queue: c.map(([id, text, at = 0, tries = 0]) => ({ id, text, at, tries })) });
+    let d = q([1, 'F'], [2, 'T']); for (let i = 0; i < 4; i++) assert.equal(nextCommand(d, 1000), '1,F'); assert.equal(nextCommand(d, 1000), '2,T');
+    d = q([1, 'F', 0], [2, 'T', 100000]); assert.equal(nextCommand(d, 151000), '2,T');
+    d = q([1, 'R']); assert.equal(nextCommand(d, 0), '1,R'); assert.equal(nextCommand(d, 0), null);
+    const o = new Live({ storage: { get: async () => undefined, put: async () => {} }, getWebSockets: () => [] }), send = () => o.fetch(new Request('https://live/command', { method: 'POST', body: JSON.stringify({ text: 'F', now: NOW }) })), ids = [];
+    for (let i = 0; i < 5; i++) ids.push((await (await send()).json()).id); assert.equal(new Set(ids).size, 5); assert(ids.every((x, i) => !i || x > ids[i - 1])); assert.equal((await send()).status, 429);
 });
 test('後端：沒有簽章的即時資料會拒絕', async () => {
     const env = { LIVE: { idFromName: x => x, get: () => { throw new Error('不該執行到這裡'); } }, CONTROL_SECRET: '0011223344556677' };
@@ -161,41 +170,44 @@ test('指令內容轉換與檢查', () => {
 test('後端：權限、登入、指令與錯誤處理，不洩漏金鑰', async () => {
     assert.deepEqual(toEvents([{ entry_id: 1, created_at: 'x', field1: '2', field2: '1', field3: null, field4: '' }])[0],
         { id: 1, at: 'x', portions: 2, event: 1, lid: null, bowl: null, food: null, knocks: null, today: null, temperature: null });
-    const real = globalThis.fetch; let allow = true, wrote = [], answer = '7', broken = false;
-    const env = { CHANNEL_ID: '1', CONTROL_CHANNEL_ID: '2', THINGSPEAK_KEY: 'READMAIN', CONTROL_READ_KEY: 'READCTL', CONTROL_WRITE_KEY: 'WRITECTL', CONTROL_SECRET: '0011223344556677', CONTROL_PASSWORD: 'right', SESSION_SECRET: 's', LOGIN_LIMIT: { limit: async () => ({ success: allow }) } };
+    const real = globalThis.fetch; let allow = true, broken = false;
+    const text = toText(defaults()), saved = new Map([['live', { seq: 1, status: { at: new Date().toISOString(), event: 0 }, sent: [text], replies: [{ id: 55, code: 0, done: 2 }], report: { at: new Date().toISOString(), portions: 2, event: 10, lid: 4801080, bowl: 99999999, food: 55, knocks: 20, today: 0, temperature: checksum(text) } }]]);
+    const feeder = new Live({ storage: { get: async k => structuredClone(saved.get(k)), put: async (k, v) => { saved.set(k, structuredClone(v)); } }, getWebSockets: () => [] }), queue = () => saved.get('live').queue ?? [];
+    const env = { CHANNEL_ID: '1', THINGSPEAK_KEY: 'READMAIN', LIVE: { idFromName: x => x, get: () => ({ fetch: (u, i) => feeder.fetch(new Request(u, i)) }) }, CONTROL_SECRET: '0011223344556677', CONTROL_PASSWORD: 'right', SESSION_SECRET: 's', LOGIN_LIMIT: { limit: async () => ({ success: allow }) } };
     const call = (path, init) => worker.fetch(new Request(`https://x.test${path}`, init), env);
     const post = (path, body, headers = {}) => call(path, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', ...headers } });
-    const text = toText(defaults());
     globalThis.fetch = async (u, init) => {
         if (broken) throw new Error('連線失敗');
-        if (String(u).endsWith('/update')) { wrote.push(new URLSearchParams(init.body).get('field1')); return new Response(answer); }
-        if (String(u).includes('/channels/1/') && String(u).includes('days=7')) return Response.json({ feeds: [] });  // 模擬還沒更新
-        return Response.json({ feeds: String(u).includes('/channels/1/') ? [{ entry_id: 1, created_at: new Date().toISOString(), field1: '2', field2: '10', field3: '4801080', field4: '99999999', field5: '55', field6: '20', field7: '0', field8: String(checksum(text)) }] : [{ entry_id: 1, field1: seal(`55,S,${text}`, '0011223344556677') }] });
+        if (String(u).includes('days=7')) return Response.json({ feeds: [] });  // 模擬還沒更新
+        return Response.json({ feeds: [{ entry_id: 1, created_at: new Date().toISOString(), field1: '2', field2: '10' }] });  // 舊版留下的回報不算事件
     };
     try {
         clearMemo();
         const view = await call('/api/state'), body = await view.text(); assert.equal(view.status, 200);
-        for (const k of ['READMAIN', 'READCTL', 'WRITECTL', 'right']) assert(!body.includes(k));
+        for (const k of ['READMAIN', '0011223344556677', 'right']) assert(!body.includes(k));
         const st = JSON.parse(body); assert.equal(st.authed, false); assert.deepEqual(st.config, { ...defaults(), exact: true }); assert.deepEqual(st.replies, [{ id: 55, code: 0, done: 2 }]); assert.deepEqual(st.events, []);
         // 沒登入不能下指令
         assert.equal((await post('/api/command', { type: 'feed' })).status, 401);
         assert.equal((await post('/api/command', { type: 'feed' }, { Cookie: `__Host-session=${Date.now() + 1e9}.${'0'.repeat(64)}` })).status, 401);
-        assert.equal(wrote.length, 0);
+        assert.equal(queue().length, 0);
         assert.equal((await post('/api/login', { password: 'wrong' })).status, 401); assert.equal((await post('/api/login', { password: 1 })).status, 401);
         allow = false; assert.equal((await post('/api/login', { password: 'right' })).status, 429); allow = true;
         const ok = await post('/api/login', { password: 'right' }), set = ok.headers.get('Set-Cookie'); assert.match(set, /HttpOnly; Secure; SameSite=Strict/);
         const Cookie = set.split(';')[0];
         assert.equal((await (await call('/api/state', { headers: { Cookie } })).json()).authed, true);
         const sent = await post('/api/command', { type: 'feed' }, { Cookie }); assert.equal(sent.status, 200);
-        const { id } = await sent.json(), now = Math.floor((Date.now() + 8 * 3600e3 - Date.UTC(2000, 0, 1)) / 1000); assert(Math.abs(id - now) <= 1); assert.equal(wrote[0], seal(`${id},F`, '0011223344556677'));
+        const { id } = await sent.json(), now = Math.floor((Date.now() + 8 * 3600e3 - Date.UTC(2000, 0, 1)) / 1000); assert(Math.abs(id - now) <= 1); assert.deepEqual(queue().map(c => [c.id, c.text]), [[id, 'F']]);
         assert.equal((await post('/api/command', { type: 'angle', angle: 999 }, { Cookie })).status, 400);
         assert.equal((await post('/api/command', { type: 'feed' }, { Cookie, Origin: 'https://evil.test' })).status, 403);
         assert.equal((await call('/api/command', { method: 'POST', body: '{"type":"feed"}', headers: { Cookie } })).status, 415);
-        answer = '0'; assert.equal((await post('/api/command', { type: 'feed' }, { Cookie })).status, 429);
+        for (let i = 0; i < 4; i++) assert.equal((await post('/api/command', { type: 'refresh' }, { Cookie })).status, 200);
+        assert.equal((await post('/api/command', { type: 'feed' }, { Cookie })).status, 429);
         // 換密碼後舊的登入失效
         env.CONTROL_PASSWORD = 'new'; assert.equal((await post('/api/command', { type: 'feed' }, { Cookie })).status, 401); env.CONTROL_PASSWORD = 'right';
         const [until, mac] = Cookie.split('=')[1].split('.'); assert.equal((await post('/api/command', { type: 'feed' }, { Cookie: `__Host-session=${Number(until) + 1}.${mac}` })).status, 401);
-        broken = true; clearMemo(); const bad = await call('/api/state'); assert.equal(bad.status, 502); assert(!(await bad.text()).includes('READ'));
+        // ThingSpeak 故障時仍看得到即時狀態與設定
+        broken = true; clearMemo(); const half = await call('/api/state'); assert.equal(half.status, 200); assert.equal((await half.json()).config.exact, true);
+        env.LIVE = null; clearMemo(); const bad = await call('/api/state'); assert.equal(bad.status, 502); assert(!(await bad.text()).includes('READ'));
         assert.equal((await call('/api/other')).status, 404); assert.equal((await call('/api/state', { method: 'PUT' })).status, 405);
     } finally { globalThis.fetch = real; }
 });

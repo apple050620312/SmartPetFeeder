@@ -6,7 +6,7 @@
     "workers_dev": true,
     "preview_urls": false,
     "assets": { "directory": "public", "binding": "ASSETS" },
-    "vars": { "CHANNEL_ID": "3631974", "CONTROL_CHANNEL_ID": "3631983" },
+    "vars": { "CHANNEL_ID": "3631974" },
     "durable_objects": { "bindings": [{ "name": "LIVE", "class_name": "Live" }] },
     "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Live"] }],
     // 每個 IP 每分鐘最多試 5 次密碼

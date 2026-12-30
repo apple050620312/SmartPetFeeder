@@ -2,12 +2,12 @@
 
 <https://petfeeder.sange.ge>
 
-分成總覽、設定、紀錄、ThingSpeak 四頁。狀態由餵食器直接送來並即時更新，紀錄每 15 秒從 ThingSpeak 讀取一次。**任何人都能查看，輸入密碼登入後才能控制。**所有 Key 都留在後端，不會出現在網頁上。
+分成總覽、設定、紀錄、ThingSpeak 四頁。狀態和控制指令直接和餵食器交換，長期紀錄每 15 秒從 ThingSpeak 讀取一次。**任何人都能查看，輸入密碼登入後才能控制。**所有 Key 都留在後端，不會出現在網頁上。
 
 | 檔案 | 用途 |
 | --- | --- |
-| `worker.js` | 後端：讀取 ThingSpeak、檢查登入、送出指令 |
-| `live.js` | 快速通道：驗證餵食器送來的狀態，推給開著的網頁（Durable Object） |
+| `worker.js` | 後端：讀取 ThingSpeak 的長期紀錄、檢查登入、收下指令 |
+| `live.js` | 自有通道：驗證餵食器送來的狀態、推給開著的網頁，並把指令交給餵食器（Durable Object） |
 | `auth.js` | 指令簽章，要和 `../firmware/auth.ts` 一致 |
 | `public/control.js` | 控制按鈕、設定表單與登入 |
 | `public/config.js` | 設定的範圍與格式，要和 `../firmware/config.ts` 一致 |
@@ -24,8 +24,6 @@
 
 ```
 THINGSPEAK_KEY=主 Channel 的 Read API Key
-CONTROL_READ_KEY=控制用 Channel 的 Read API Key
-CONTROL_WRITE_KEY=控制用 Channel 的 Write API Key
 CONTROL_PASSWORD=登入密碼
 SESSION_SECRET=隨機的長字串
 CONTROL_SECRET=和 firmware/secrets.ts 相同的簽章金鑰

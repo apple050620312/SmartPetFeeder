@@ -1,7 +1,7 @@
 // 把事件整理成畫面要用的資料。不碰 DOM，可單獨測試。時間一律用台灣時間。
 export const Kind = { Status: 0, Meal: 1, Manual: 2, Skipped: 3, Missed: 4, Blocked: 5, Refused: 6, Knock: 7, Test: 8, Wifi: 9 };
 const STALE_MS = 15 * 60000;  // ThingSpeak 每 10 分鐘收到一次
-const LIVE_MS = 120000;       // 快速通道每 30 秒收到一次
+const LIVE_MS = 120000;       // 自有通道每 5 秒收到一次
 const DAY = 86400000, OFFSET = 8 * 3600000;
 
 export const dayKey = ms => new Date(ms + OFFSET).toISOString().slice(0, 10);
@@ -45,7 +45,7 @@ export function summarize(raw, now, seen = null, live = null) {
     const device = events.filter(e => e.event !== Kind.Wifi);
     const saved = device.at(-1) ?? null, savedMs = Math.max(saved?.ms ?? 0, Date.parse(seen ?? 0) || 0);
     const liveMs = Date.parse(live?.at ?? 0) || 0;
-    // 快速通道正常時以它為準：ThingSpeak 會排隊，晚到的可能是較舊的狀態
+    // 自有通道正常時以它為準：ThingSpeak 會排隊，晚到的可能是較舊的狀態
     const quick = liveMs > 0 && (now - liveMs <= LIVE_MS || liveMs > savedMs);
     const last = quick ? { ...live, id: saved?.id ?? 0, ms: liveMs } : saved;
     const today = dayKey(now);
@@ -58,7 +58,7 @@ export function summarize(raw, now, seen = null, live = null) {
     }
     const problems = last ? reasons(last) : [];
     const seenMs = Math.max(savedMs, liveMs);
-    // 快速通道一直有資料時，2 分鐘沒消息就算離線；沒有快速通道時看 ThingSpeak
+    // 自有通道一直有資料時，2 分鐘沒消息就算離線；沒有自有通道時看 ThingSpeak
     const stale = !last || now - seenMs > (liveMs > 0 && liveMs >= savedMs - LIVE_MS ? LIVE_MS : STALE_MS);
     let headline = '準備好了';
     if (!last) headline = '還沒收到資料';

@@ -19,10 +19,10 @@ function nist(h, m, day = 30) {
     return `${mjd} ${d.toISOString().slice(2, 10)} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:00 00 0 0 1.0 UTC(NIST) *`;
 }
 
-function boot({ ssid = '', key = 'KEY', store = {}, tick = 0, module = null, mqtt = '', live = '' } = {}) {
+function boot({ ssid = '', key = 'KEY', store = {}, tick = 0, module = null, live = '', site = true } = {}) {
     const b = {
         t: tick, level: { P1: 0, P13: 0, P14: 0, P16: 0 }, pull: {}, accel: 1023, store, module,
-        logs: [], sent: [], uploads: [], live: [], servo: [], opened: 0, screen: '', on: {}, hook: null,
+        site, logs: [], sent: [], uploads: [], live: [], servo: [], opened: 0, screen: '', on: {}, hook: null,
     };
     let frame, receive, line;
     const pause = n => { b.t += n; if (b.hook) b.hook(b); };
@@ -30,13 +30,15 @@ function boot({ ssid = '', key = 'KEY', store = {}, tick = 0, module = null, mqt
         b.sent.push(s);
         if (live && s.includes(live)) b.live.push({ t: b.t, params: new URLSearchParams(s.slice(s.indexOf('&') + 1, -1)) });
         else if (s.startsWith('AT+ThingSpeak')) b.uploads.push({ t: b.t, fields: [...s.matchAll(/field\d=(-?\d+)/g)].map(x => +x[1]) });
+        // 網站收到後回應編號
+        if (live && s.includes(live) && b.site) { line = `200\t@#$@LIVE$=${s.match(/api_key=(\d+)/)[1]}\r`; receive(); }
         for (const l of (b.module && b.module(s, b)) || []) { line = l + '\r'; receive(); }
     };
     const enums = new Proxy({}, { get: (_, k) => k });
     const ctx = vm.createContext({
         Math: Object.assign(Object.create(Math), { idiv: (a, c) => Math.trunc(a / c) }),
         WIFI_SSID: ssid, WIFI_PASSWORD: 'pass', THINGSPEAK_KEY: key,
-        CONTROL_CHANNEL: '77', MQTT_ID: mqtt, MQTT_USER: mqtt, MQTT_PASSWORD: 'mqttpass', CONTROL_SECRET: '0011223344556677', LIVE_URL: live,
+        CONTROL_SECRET: '0011223344556677', LIVE_URL: live,
         control: { reset: () => { b.resets = (b.resets || 0) + 1; } },
         AnalogPin: enums, DigitalPin: enums, SerialPin: enums, BaudRate: enums, Delimiters: enums, Button: enums,
         IconNames: enums, PinPullMode: enums, TouchButtonEvent: enums, Dimension: enums,
@@ -71,8 +73,8 @@ function boot({ ssid = '', key = 'KEY', store = {}, tick = 0, module = null, mqt
     ctx.log = f => b.logs.push(`${b.eval('Clock.isSet() ? hhmm(Clock.now()) : "--:--"')},${b.eval(`Kind[${f[1]}]`)},${f[0]}`);
     b.receive = s => { line = s + '\r'; receive(); };
     // 送來一則簽章正確的指令
-    b.command = text => b.receive(`@#$@TOPIC$channels/77/subscribe/fields/field1=${text};${b.eval(`Auth.tag(${JSON.stringify(text)}, CONTROL_SECRET)`)}`);
-    b.eval('{ const push = Net.push; Net.push = f => { log(f); push(f); }; const first = Net.pushFirst; Net.pushFirst = f => { reports.push(f); first(f); }; }');
+    b.command = text => b.receive(`200\t@#$@LIVE$=0/${text};${b.eval(`Auth.tag(${JSON.stringify(text)}, CONTROL_SECRET)`)}`);
+    b.eval('{ const push = Net.push; Net.push = f => { log(f); push(f); }; const back = Net.report; Net.report = f => { reports.push(f); back(f); }; }');
     b.run = ms => { const end = b.t + ms; while (b.t < end) frame(); };
     b.press = k => { b.on[k](); frame(); };
     b.setTime = (h, m) => b.eval(`Clock.setManual(${h * 60 + m}); plan.restart(Clock.now())`);
@@ -261,14 +263,43 @@ function remote(b, body, late = 0) {
     const q = b.reports.filter(x => x[4] === id).at(-1);
     return q && [q[5] % 10, Math.floor(q[5] / 10), q];
 }
-const linked = (start, extra) => { const b = online(start, { mqtt: 'dev', ...extra }); b.run(MIN); return b; };
+const linked = (start, extra) => { const b = online(start, { live: 'http://x.test/u', ...extra }); b.run(MIN); return b; };
 
-test('連網後訂閱指令頻道，並定期重新訂閱', () => {
-    const b = linked(12 * 60);
-    assert(b.sent.includes('AT+MQTT?host=mqtt3.thingspeak.com&port=1883&clientId=dev&username=dev&password=mqttpass='));
-    assert(b.sent.includes('AT+MQTT_Subscribe?topic=channels/77/subscribe/fields/field1='));
-    b.run(35 * MIN); assert(b.sent.filter(x => x.startsWith('AT+MQTT_Subscribe')).length >= 3);
-    assert.equal(online(12 * 60).sent.filter(x => x.startsWith('AT+MQTT')).length, 0);
+test('網站沒有回應時，指令結果會補送，ThingSpeak 照常上傳，並重新確認網路', () => {
+    const b = linked(12 * 60, { site: false }), [, , f] = remote(b, 'U'), mine = () => b.live.filter(x => x.params.get('field5') === String(f[4]));
+    b.run(MIN); assert.equal(mine().length, 3);
+    const ups = b.uploads.length, syncs = () => b.sent.filter(s => s.startsWith('AT+TCP_Client')).length, n = syncs();
+    for (let i = 0; i < 4; i++) { b.level.P1 = 1 - b.level.P1; b.run(MIN); }
+    assert(b.uploads.length >= ups + 4); assert(syncs() > n); assert(syncs() - n <= 6);
+    b.site = true; const [, , g] = remote(b, 'U'); b.run(10000); assert.equal(b.live.filter(x => x.params.get('field5') === String(g[4])).length, 1);
+});
+test('離線時在機器上改的設定，連上後會送到網站', () => {
+    const b = boot({ ssid: 'home', live: 'http://x.test/u' }); type(b, 'AAAAAAAB' + 'AAAAAB' + 'AAAAAAAAB' + KEEP + 'AB' + 'BB' + 'AB' + 'B');
+    assert.equal(b.live.length, 0); b.module = wifi(8 * 60); b.run(3 * MIN);
+    assert(b.live.some(x => x.params.get('field2') === '10' && x.params.get('field1') === '3'));
+});
+test('完整流程：網頁送指令，餵食器下次連線時帶回、執行並回覆', async () => {
+    const { default: worker } = await import('../web/worker.js'), { Live } = await import('../web/live.js');
+    const store = new Map(), ctx = { storage: { get: async k => structuredClone(store.get(k)), put: async (k, v) => { store.set(k, structuredClone(v)); } }, getWebSockets: () => [] };
+    const live = new Live(ctx), env = { CHANNEL_ID: '1', CONTROL_SECRET: '0011223344556677', CONTROL_PASSWORD: 'pw', SESSION_SECRET: 's', LOGIN_LIMIT: { limit: async () => ({ success: true }) }, LIVE: { idFromName: x => x, get: () => ({ fetch: (u, i) => live.fetch(new Request(u, i)) }) } };
+    const realNow = Date.now, realFetch = globalThis.fetch, b = online(12 * 60, { live: 'http://x.test/u', site: false }); let seen = 0;
+    Date.now = () => Date.UTC(2026, 11, 30, 4) + b.t; globalThis.fetch = async () => Response.json({ feeds: [] });
+    const post = (path, body, Cookie = '') => worker.fetch(new Request(`https://x.test${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', Cookie } }), env);
+    // 一邊跑餵食器，一邊把它送出的內容交給真正的網站程式
+    const run = async ms => { for (const end = b.t + ms; b.t < end;) { b.run(100); for (; seen < b.live.length; seen++) { const r = await worker.fetch(new Request('https://x.test/u', { method: 'POST', body: b.live[seen].params }), env); assert.equal(r.status, 200); b.receive(`200\t${(await r.text()).trimEnd()}`); } } };
+    try {
+        await run(MIN); const Cookie = (await post('/api/login', { password: 'pw' })).headers.get('Set-Cookie').split(';')[0];
+        const state = async () => (await worker.fetch(new Request('https://x.test/api/state'), env)).json(), ask = async (body, ms = 12000) => { const { id } = await (await post('/api/command', body, Cookie)).json(); await run(ms); return (await state()).replies.find(r => r.id === id); };
+        assert.equal((await state()).config.exact, true);
+        let r = await ask({ type: 'feed' }); assert.deepEqual([r.code, r.done], [0, 2]); assert.equal(b.opened, 2);
+        // 同一秒送出兩則也都會執行，而且各只執行一次
+        const two = await Promise.all([post('/api/command', { type: 'feed', force: true }, Cookie), post('/api/command', { type: 'test' }, Cookie)]); assert(two.every(x => x.status === 200)); await run(40000); assert.equal(b.opened, 6);
+        const { exact, ...config } = (await state()).config; r = await ask({ type: 'config', config: { ...config, open: 95, meals: [500, 1100] } }); assert.equal(r.code, 0);
+        const now = (await state()).config; assert.deepEqual([now.exact, now.open, now.meals], [true, 95, [500, 1100]]);
+        await ask({ type: 'restart' }, 40000); assert.equal(b.resets, 1);
+        // 斷線太久的指令不會在連回後才執行
+        await post('/api/command', { type: 'feed', force: true }, Cookie); const n = b.opened, servo = b.servo.length; b.t += 4 * MIN; await run(30000); assert.equal(b.opened, n); assert.equal(b.servo.length, servo);
+    } finally { Date.now = realNow; globalThis.fetch = realFetch; }
 });
 test('遠端餵食：成功、剛餵過會拒絕、確認後可再餵', () => {
     const b = linked(12 * 60);
@@ -323,9 +354,9 @@ test('過期、重複與未知的指令不執行', () => {
 });
 test('簽章不正確的指令一律不理會', () => {
     const b = linked(12 * 60), id = T0 + 12 * 3600 + 120, good = `${id},F`, sign = t => b.eval(`Auth.tag('${t}', CONTROL_SECRET)`), n = b.reports.length;
-    for (const line of ['', '=', good, `${good};`, `${good};0.0`, `${id},F,1;${sign(good)}`, `${good};${sign(good)}0`, `${good};${b.eval(`Auth.tag('${good}', '0011223344556678')`)}`]) { b.receive(`@#$@TOPIC$x=${line}`); b.run(500); }
+    for (const line of ['', '=', good, `${good};`, `${good};0.0`, `${id},F,1;${sign(good)}`, `${good};${sign(good)}0`, `${good};${b.eval(`Auth.tag('${good}', '0011223344556678')`)}`]) { b.receive(`200\t@#$@LIVE$=0/${line}`); b.run(500); }
     assert.equal(b.opened, 0); assert.equal(b.reports.length, n);
-    b.receive('@#$@TOPIC$x'); b.receive(`@#$@TOPIC$x=${good};${sign(good)}`); b.run(500); assert.equal(b.opened, 2);
+    b.receive('@#$@LIVE$='); b.receive('403\t0'); b.receive(`200\t@#$@LIVE$=0/${good};${sign(good)}`); b.run(500); assert.equal(b.opened, 2);
 });
 test('上蓋、食碗或飼料改變時很快上傳，晃動或離線時不會洗版', () => {
     const b = linked(12 * 60); b.run(MIN); let n = b.count('Status'), t = b.t;
@@ -339,21 +370,22 @@ test('上蓋、食碗或飼料改變時很快上傳，晃動或離線時不會�
     n = b.count('Status'); for (let i = 0; i < 24; i++) { b.level.P16 = i % 2; b.run(5000); } assert(b.count('Status') - n <= 6);
     const off = boot(); off.setTime(12, 0); off.level.P1 = 1; off.run(MIN); assert.equal(off.count('Status'), 0);
 });
-test('快速通道：狀態一變就直接送到網站，後端驗證得過，ThingSpeak 照常上傳', async () => {
+test('自有通道：狀態一變就直接送到網站，後端驗證得過，ThingSpeak 照常上傳', async () => {
     const { verify } = await import('../web/live.js'), secret = '0011223344556677', at = t => Date.UTC(2026, 11, 30, 4) + t;
-    const b = linked(12 * 60, { live: 'http://x.test/u' }); b.run(MIN);
+    const b = linked(12 * 60); b.run(MIN);
     let n = b.live.length, t = b.t; b.level.P1 = 1; b.run(3000);
     const hit = b.live.slice(n).find(x => x.params.get('field4') === '0'); assert(hit); assert(hit.t - t <= 2500, `${hit.t - t}`);
     n = b.live.length; t = b.t; const [code, , f] = remote(b, 'T'); assert.equal(code, 5); b.run(5000);
     const answer = b.live.slice(n).find(x => x.params.get('field5') === String(f[4])); assert(answer); assert(answer.t - t < 6000);
-    n = b.live.length; const ups = b.uploads.length; b.run(5 * MIN); assert(b.live.length - n >= 9 && b.live.length - n <= 12); assert(b.uploads.length >= ups);
+    n = b.live.length; const ups = b.uploads.length; b.run(5 * MIN); assert(b.live.length - n >= 50 && b.live.length - n <= 65, `${b.live.length - n}`); assert(b.uploads.length >= ups);
     let last = 0;
     for (const x of b.live) { const e = verify(x.params, secret, at(x.t)); assert(e, x.params.toString()); assert(e.seq > last); last = e.seq; }
-    const all = [...b.live, ...b.uploads].map(x => x.t).sort((p, q) => p - q); assert(all.every((v, i) => !i || v - all[i - 1] >= 1500));
+    const all = [...b.live, ...b.uploads].map(x => x.t).sort((p, q) => p - q); assert(all.every((v, i) => !i || v - all[i - 1] >= 200)); assert(b.uploads.every(u => b.live.every(x => x.t <= u.t || x.t - u.t >= 1500)));
+    assert(b.uploads.every(u => u.fields[1] !== 10));  // 設定與指令結果不存進 ThingSpeak
     // 改過內容、金鑰不同或太舊的資料都不接受
     const p = new URLSearchParams(b.live.at(-1).params), now = at(b.live.at(-1).t); assert.equal(verify(p, secret, now + 3600e3), null); assert.equal(verify(p, '0011223344556678', now), null);
     p.set('field3', '7'); assert.equal(verify(p, secret, now), null); assert.equal(verify(new URLSearchParams(), secret, now), null);
-    assert.equal(linked(12 * 60).live.length, 0);
+    assert.equal(online(12 * 60).live.length, 0);
 });
 test('重新開機後不會重做同一則指令', () => {
     const store = {}, b = linked(12 * 60, { store }), [, , f] = remote(b, 'F,1'); assert.equal(b.opened, 2);
@@ -370,11 +402,10 @@ test('試轉角度後回到關閉位置，更新狀態與重新啟動', () => {
     const n = b.count('Status'); remote(b, 'U'); assert.equal(b.count('Status'), n + 1);
     remote(b, 'R'); assert.equal(b.resets, 1);
 });
-test('指令的回覆優先上傳', () => {
+test('指令的回覆優先送出，不用等 ThingSpeak 排隊', () => {
     const b = linked(12 * 60); for (let i = 0; i < 4; i++) b.press('logo');
-    const [, , f] = remote(b, 'U'); b.run(MIN);
-    const next = b.uploads.find(u => u.fields[1] === 10 && u.fields[4] === f[4]); assert(next);
-    assert(b.uploads.indexOf(next) < b.uploads.length - 1);
+    const t = b.t, [, , f] = remote(b, 'U'); b.run(MIN);
+    const hit = b.live.find(x => x.params.get('field5') === String(f[4])); assert(hit); assert(hit.t - t < 5000, `${hit.t - t}`);
 });
 
 test('校時結果晚到、跨日與錯誤資料', () => {

@@ -12,7 +12,7 @@ const STATUS_EVERY_MS = 600000   // 每 10 分鐘上傳一次狀態
 const CHANGE_STABLE_MS = 2000    // 上蓋、食碗或飼料改變後，穩定多久才上傳
 const CHANGE_GAP_MS = 20000      // 因狀態改變而上傳時，和上一筆至少隔多久
 const LIVE_STABLE_MS = 300       // 狀態改變後，穩定多久就直接送到網站
-const LIVE_EVERY_MS = 30000      // 沒有變化時，每隔多久送一次即時狀態
+const LIVE_EVERY_MS = 5000       // 每隔多久和網站連線一次，網頁的指令也在這時帶回來
 const COMMAND_TTL_MINUTES = 3    // 網頁指令超過這個時間就不執行
 
 // ---- 腳位，與 README 的接線表一致。P8、P15 由 Wi-Fi 模組使用 ----
@@ -155,7 +155,7 @@ function sendReport(id: number, result: Result, done: number) {
     const m = Config.meals
     const pair = (i: number) => (i < m.length ? m[i] : 9999) * 10000 + (i + 1 < m.length ? m[i + 1] : 9999)
     countToday(0)
-    Net.pushFirst([Config.pulses() + (Config.paused() ? 100 : 0), Kind.Report, pair(0), pair(2),
+    Net.report([Config.pulses() + (Config.paused() ? 100 : 0), Kind.Report, pair(0), pair(2),
         id, done * 10 + result, today, Config.checksum()])
 }
 
