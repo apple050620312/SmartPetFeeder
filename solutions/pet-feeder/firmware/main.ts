@@ -306,10 +306,14 @@ function setup() {
     }
     const count = askDigit("P", Config.pulses(), 1, 20)
     if (count < 0) return
+    // 1 自動餵食，0 暫停。在網頁按了暫停後斷網，也能在這裡恢復
+    const on = askDigit("ON", Config.paused() ? 0 : 1, 0, 1)
+    if (on < 0) return
     if (manual && !Clock.fromNetwork()) {
         Clock.setManual((clock + Math.idiv(Clock.since(setAt), 60000)) % 1440)
     }
     Config.meals = times
+    Config.values[0] = 1 - on
     Config.values[1] = count
     configured()
     plan.restart(Clock.now())
@@ -475,6 +479,7 @@ basic.forever(function () {
     else if (pressedLogo) testFeed()
     else if (pressedA && Clock.isSet()) manualFeed()
     else if (pressedB && Clock.isSet()) showStatus()
+    else if (pressedA || pressedB) say("A+B")  // 還沒有時間，提示先按 A+B 設定
     pressedA = false
     pressedB = false
     pressedAB = false
@@ -493,6 +498,7 @@ basic.forever(function () {
     const p = problem()
     if (!Clock.isSet()) show("T")
     else if (p != "") show(p)
+    else if (Config.paused()) show("P")
     else if (shown != (Net.online() ? "online" : "offline")) {
         // 大愛心代表已連網，小愛心代表離線但照常餵食
         shown = Net.online() ? "online" : "offline"

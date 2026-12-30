@@ -24,7 +24,7 @@ const icon = tone => {
 // 與 micro:bit 螢幕相同的 5×5 圖案
 const GLYPHS = {
     heart: '01010 11111 11111 01110 00100', L: '10000 10000 10000 10000 11110', B: '11100 10010 11100 10010 11100',
-    F: '11110 10000 11100 10000 10000', blank: '00000 00000 00000 00000 00000',
+    F: '11110 10000 11100 10000 10000', P: '11100 10010 11100 10000 10000', blank: '00000 00000 00000 00000 00000',
 };
 const minute = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -122,6 +122,7 @@ function stat(id, value, note) {
 function render() {
     if (!state) return;
     const now = Date.now(), s = summarize(state.events, now, state.seen), config = state.config;
+    if (config?.paused && s.led === 'heart') { s.led = 'P'; s.headline = '已暫停'; }
     $('headline').textContent = s.headline;
     $('reported').textContent = !s.last ? '近 7 天沒有資料' : s.stale ? `最後回報在 ${ago(s.seenMs, now)}，以下是當時的狀態` : `${ago(s.seenMs, now)}回報${s.last.temperature === null ? '' : `，晶片 ${s.last.temperature}°C`}`;
     drawFeeder(s); drawChecks(s); drawChart(s.days); drawLog(s, now);

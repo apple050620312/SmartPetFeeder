@@ -102,7 +102,7 @@ test('沒有時間時不會自動餵食，也不接受手動餵食', () => {
 
 test('離線時可手動設定時間、餐次與份量，並保存', () => {
     const b = boot();
-    type(b, 'AAAAAAAB' + 'AAAAAB' + 'AAAAAAAAB' + KEEP + 'AB' + 'BB' + 'AB');  // 07:58、08:00、19:00、3 次
+    type(b, 'AAAAAAAB' + 'AAAAAB' + 'AAAAAAAAB' + KEEP + 'AB' + 'BB' + 'AB' + 'B');  // 07:58、08:00、19:00、3 次
     assert.equal(b.now(), '07:58'); assert.equal(b.store.cfg, '0,3,30,120,10,85,500,450,500,1,0,480,1140');
     b.run(3 * MIN);
     assert.equal(b.count('08:00,Meal,3'), 1); assert.equal(b.opened, 3);
@@ -222,7 +222,7 @@ test('沒有真實日期或太舊的紀錄不會造成誤餵', () => {
 
 test('連網時設定畫面不問現在時間，改餐次可當天展示', () => {
     const b = online(14 * 60); b.run(MIN);
-    type(b, 'AAAAAABBAAAAAB' + KEEP + 'B');  // 第一餐 08:00 改成 14:05
+    type(b, 'AAAAAABBAAAAAB' + KEEP + 'B' + 'B');  // 第一餐 08:00 改成 14:05
     assert.match(b.store.cfg, /,845,1080$/); b.run(6 * MIN);
     assert.equal(b.count('14:05,Meal,2'), 1);
 });
@@ -302,6 +302,16 @@ test('暫停期間不自動餵食，恢復後不補餵，手動仍可用', () =>
     const b = linked(7 * 60 + 50), cfg = p => `S,${p},2,30,120,10,85,500,450,500,1,0,480,1080`;
     remote(b, cfg(1)); b.run(20 * MIN); assert.equal(b.opened, 0);
     remote(b, cfg(0)); b.run(10 * MIN); assert.equal(b.opened, 0); assert.equal(remote(b, 'F')[1], 2);
+});
+test('網頁暫停後斷網，仍可在機器上恢復，也可在機器上暫停', () => {
+    const b = linked(7 * 60 + 50); remote(b, 'S,1,2,30,120,10,85,500,450,500,1,0,480,1080'); b.run(1000); assert.equal(b.screen, 'P');
+    b.module = null; type(b, KEEP + KEEP + 'B' + 'AB'); b.run(20 * MIN);
+    assert.equal(b.count('08:00,Meal,2'), 1); assert.match(b.store.cfg, /^0,/);
+    type(b, KEEP + KEEP + 'B' + 'AB'); b.run(12 * 60 * MIN); assert.equal(b.opened, 2); assert.match(b.store.cfg, /^1,/); assert.equal(b.screen, 'P');
+});
+test('完全沒有網路時，按 A 會提示設定，設好後可以手動餵食', () => {
+    const b = boot(), seen = []; b.hook = () => seen.push(b.screen); b.press('A'); b.hook = null; assert(seen.includes('A+B')); b.run(1000); assert.equal(b.screen, 'T');
+    type(b, 'AAAAAAAAAB' + 'BB' + KEEP + KEEP + 'B' + 'B'); b.press('A'); assert.equal(b.opened, 2); assert.equal(b.now(), '09:00');
 });
 test('過期、重複與未知的指令不執行', () => {
     const b = linked(12 * 60);
