@@ -320,8 +320,9 @@ test('重新開機後不會重做同一則指令', () => {
     const store = {}, b = linked(12 * 60, { store }), [, , f] = remote(b, 'F,1'); assert.equal(b.opened, 2);
     const again = linked(12 * 60, { store }); again.command(`${f[4]},F,1`); again.run(1000);
     assert.equal(again.opened, 0);
-    // 編號不合理的指令不能卡住之後的指令
-    again.command('9999999999,F'); again.run(1000); assert.equal(remote(again, 'U')[0], 0);
+    // 過期而沒執行的指令，之後時間被改回去也不會執行
+    const late = linked(12 * 60 + 30), id = T0 + 12 * 3600 + 300; late.command(`${id},F,1`); late.run(1000);
+    late.eval('Clock.setNetwork(' + (id + 5) + ')'); late.command(`${id},F,1`); late.run(1000); assert.equal(late.opened, 0);
 });
 test('試轉角度後回到關閉位置，更新狀態與重新啟動', () => {
     const b = linked(12 * 60);

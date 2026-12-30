@@ -328,13 +328,13 @@ function runCommand(line: string) {
     const p = line.split(",")
     const id = parseInt(p[0])
     if (p.length < 2 || !(id > lastCommand)) return
+    // 先保存再執行，過期的也算。重新開機後收到同一則指令也不會再做一次
+    lastCommand = id
+    settings.writeNumber("cmd", id)
     if (!Clock.fromNetwork() || Math.abs(Math.idiv(id, 60) - Clock.now()) > COMMAND_TTL_MINUTES) {
         sendReport(id, Result.Expired, 0)
         return
     }
-    // 先保存再執行，重新開機後收到同一則指令也不會再做一次
-    lastCommand = id
-    settings.writeNumber("cmd", id)
     const kind = p[1]
     let result = Result.Ok
     let done = 0
