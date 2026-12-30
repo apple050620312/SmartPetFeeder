@@ -89,6 +89,24 @@ test('7 天份的資料還沒更新時，仍看得到最近的回覆', () => {
     assert.deepEqual(mergeFeeds(history, recent).map(f => f.entry_id), [1, 2, 3]);
     assert.deepEqual(mergeFeeds([], recent).length, 2); assert.deepEqual(mergeFeeds(history, []).length, 2);
 });
+test('多人同時查看時只查一次，失敗後暫停幾秒再試', async () => {
+    const realFetch = globalThis.fetch, realNow = Date.now; let now = NOW, calls = 0, fail = false, release = null;
+    const env = { CHANNEL_ID: '1', CONTROL_CHANNEL_ID: '2' }, view = async () => (await worker.fetch(new Request('https://x.test/api/state'), env)).status;
+    Date.now = () => now;
+    globalThis.fetch = async () => { calls++; if (fail) throw new Error('連線失敗'); if (release) await release; return Response.json({ feeds: [] }); };
+    try {
+        clearMemo(); assert.equal(await view(), 200); assert.equal(calls, 3);
+        await Promise.all(Array.from({ length: 20 }, view)); assert.equal(calls, 3);
+        // 資料過期，第一個人還在查的時候，其他人先拿上一份
+        now += 11000; let open; release = new Promise(r => { open = r; });
+        const first = view(); await new Promise(r => setImmediate(r));
+        assert.deepEqual(new Set(await Promise.all(Array.from({ length: 20 }, view))), new Set([200])); assert.equal(calls, 6);
+        open(); assert.equal(await first, 200); release = null;
+        now += 11000; fail = true; assert.equal(await view(), 502); assert.equal(calls, 9);
+        assert.equal(await view(), 502); assert.equal(calls, 9);
+        now += 4000; fail = false; assert.equal(await view(), 200); assert.equal(calls, 12);
+    } finally { globalThis.fetch = realFetch; Date.now = realNow; clearMemo(); }
+});
 test('指令內容轉換與檢查', () => {
     assert.deepEqual(['feed', 'test', 'refresh', 'restart'].map(type => toCommand({ type })), ['F', 'T', 'U', 'R']);
     assert.equal(toCommand({ type: 'feed', force: true }), 'F,1'); assert.equal(toCommand({ type: 'angle', angle: 90 }), 'A,90');

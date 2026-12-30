@@ -31,12 +31,27 @@ export function mergeFeeds(history, recent) {
     return [...new Map([...history, ...recent].map(f => [f.entry_id, f])).values()].sort((a, b) => a.entry_id - b.entry_id);
 }
 
-// 同一個執行個體內共用結果，很多人同時看也不會一直打 ThingSpeak
-let memo = { at: 0, value: null };
-export const clearMemo = () => { memo = { at: 0, value: null }; };
+// 同一個執行個體內共用結果，很多人同時看也不會一直打 ThingSpeak。
+// busyUntil 之前已經有人在查，其他人先拿上一份。用時間而不是旗標，查詢中斷時會自動解除
+const BUSY_MS = 10000, RETRY_MS = 3000;
+let memo = { at: 0, value: null }, busyUntil = 0, retryAt = 0;
+export const clearMemo = () => { memo = { at: 0, value: null }; busyUntil = 0; retryAt = 0; };
 async function readState(env, maxAge) {
-    if (memo.value && Date.now() - memo.at < maxAge) return memo.value;
     const at = Date.now();
+    if (memo.value && (at - memo.at < maxAge || at < busyUntil)) return memo.value;
+    if (at < retryAt) throw new Error('剛才查詢失敗，稍後再試');
+    busyUntil = at + BUSY_MS;
+    try {
+        const value = await loadState(env, at);
+        if (at >= memo.at) memo = { at, value };
+        return value;
+    } catch (e) {
+        retryAt = Date.now() + RETRY_MS;
+        throw e;
+    } finally { busyUntil = 0; }
+}
+
+async function loadState(env, at) {
     const [history, recent, control] = await Promise.all([
         feeds(env.CHANNEL_ID, env.THINGSPEAK_KEY, 'days=7&results=8000'),
         feeds(env.CHANNEL_ID, env.THINGSPEAK_KEY, 'results=30'),
@@ -47,10 +62,8 @@ async function readState(env, maxAge) {
     const all = toEvents(mergeFeeds(history, recent.filter(f => Date.parse(f.created_at) >= week)));
     const reports = all.filter(e => e.event === 10).map(readReport);
     const sent = control.map(f => String(f.field1 ?? '').match(/^\d+,S,([\d,]+)/)?.[1]).filter(Boolean).reverse();
-    const value = { events: all.filter(e => e.event !== 10), seen: all.filter(e => e.event !== 9).at(-1)?.at ?? null,
+    return { events: all.filter(e => e.event !== 10), seen: all.filter(e => e.event !== 9).at(-1)?.at ?? null,
         config: resolveConfig(reports.at(-1) ?? null, sent), replies: reports.filter(r => r.id > 0).slice(-20).map(({ id, code, done }) => ({ id, code, done })) };
-    if (at >= memo.at) memo = { at, value };
-    return value;
 }
 
 const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -117,7 +130,7 @@ async function post(request, env, path) {
         const entry = r.ok ? (await r.text()).trim() : '';
         if (entry === '0') return reply({ error: '指令間隔要 15 秒，請稍等再按一次' }, 429);
         if (!/^\d+$/.test(entry)) throw new Error(`寫入指令失敗 ${r.status}`);
-        clearMemo();
+        memo.at = 0;  // 下次讀取時重新查詢
         return reply({ id });
     }
     return reply({ error: 'not found' }, 404);
