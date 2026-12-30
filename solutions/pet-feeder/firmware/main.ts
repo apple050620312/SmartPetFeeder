@@ -9,6 +9,8 @@ const TOUCH_STUCK_MS = 30000     // 觸摸訊號持續這麼久就當作沒接�
 const WAIT_SAFE_MS = 10000       // 出料中途遇到異常，最多等多久
 const MAX_DRIFT_MINUTES = 5      // 連網校時後，再次校時最多允許差多少
 const STATUS_EVERY_MS = 600000   // 每 10 分鐘上傳一次狀態
+const CHANGE_STABLE_MS = 2000    // 上蓋、食碗或飼料改變後，穩定多久才上傳
+const CHANGE_GAP_MS = 20000      // 因狀態改變而上傳時，和上一筆至少隔多久
 const COMMAND_TTL_MINUTES = 3    // 網頁指令超過這個時間就不執行
 
 // ---- 腳位，與 README 的接線表一致。P8、P15 由 Wi-Fi 模組使用 ----
@@ -39,6 +41,10 @@ let touchAt = 0
 let lastAlarm = -60000
 let blockedSlot = -1
 let statusAt = 0
+let knockSentAt = -60000  // 上次上傳抓扒事件的時間
+let sentSensors = -1      // 上次上傳時的上蓋、食碗、飼料狀態
+let nowSensors = -1
+let changedAt = 0
 let fedAt = -1      // 這次開機後最近一次出料的 runningTime，-1 表示沒有
 let shown = ""
 let lastCommand = settings.exists("cmd") ? settings.readNumber("cmd") : 0  // 最後執行的網頁指令編號
@@ -106,12 +112,29 @@ function foodOk(): boolean {
     return pins.digitalReadPin(PIN_FOOD) == 0
 }
 
+function sensors(): number {
+    return (lidOk() ? 1 : 0) + (bowlOk() ? 2 : 0) + (foodOk() ? 4 : 0)
+}
+
 function record(kind: Kind, done: number) {
     countToday(0)
     statusAt = input.runningTime()
+    sentSensors = sensors()
     Net.push([done, kind, lidOk() ? 1 : 0, bowlOk() ? 1 : 0, foodOk() ? 1 : 0,
         knocks, today, input.temperature()])
     knocks = 0
+}
+
+// 上蓋、食碗或飼料改變時，不等 10 分鐘就上傳，讓網頁跟著變。
+// 離線時不排入，免得擠掉還沒補傳的餵食紀錄
+function watchSensors() {
+    const s = sensors()
+    if (s != nowSensors) {
+        nowSensors = s
+        changedAt = input.runningTime()
+    }
+    if (announced && Net.online() && s != sentSensors
+        && Clock.since(changedAt) >= CHANGE_STABLE_MS && Clock.since(statusAt) >= CHANGE_GAP_MS) record(Kind.Status, 0)
 }
 
 // 回報目前設定，並回覆網頁指令。欄位意義和一般事件不同，見 README
@@ -151,7 +174,10 @@ function disturbed() {
     if (!isNew) return
     knocks++
     // 連續抓扒時合併成一筆，次數會累計在欄位 6
-    if (knocks == 1 && Clock.since(statusAt) >= 60000) record(Kind.Knock, 0)
+    if (knocks == 1 && Clock.since(knockSentAt) >= 60000) {
+        knockSentAt = input.runningTime()
+        record(Kind.Knock, 0)
+    }
 }
 
 // 出料途中也要成立的條件。回傳空字串代表正常
@@ -493,6 +519,7 @@ basic.forever(function () {
         Clock.tick()
         runSchedule()
     }
+    watchSensors()
     if (Clock.since(statusAt) >= STATUS_EVERY_MS) record(Kind.Status, 0)
 
     const p = problem()

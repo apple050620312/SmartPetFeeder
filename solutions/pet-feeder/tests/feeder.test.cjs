@@ -326,6 +326,18 @@ test('簽章不正確的指令一律不理會', () => {
     assert.equal(b.opened, 0); assert.equal(b.reports.length, n);
     b.receive('@#$@TOPIC$x'); b.receive(`@#$@TOPIC$x=${good};${sign(good)}`); b.run(500); assert.equal(b.opened, 2);
 });
+test('上蓋、食碗或飼料改變時很快上傳，晃動或離線時不會洗版', () => {
+    const b = linked(12 * 60); b.run(MIN); let n = b.count('Status'), t = b.t;
+    b.level.P1 = 1; b.run(4000); assert.equal(b.count('Status'), n + 1);
+    b.run(30000); const up = b.uploads.at(-1); assert.equal(up.fields[3], 0); assert(up.t - t < 30000);
+    b.run(5 * MIN); assert.equal(b.count('Status'), n + 1);
+    b.level.P1 = 0; b.run(4000); assert.equal(b.count('Status'), n + 2);
+    // 每秒開關一次，連續 3 分鐘
+    for (let i = 0; i < 180; i++) { b.level.P16 = i % 2; b.run(1000); } b.level.P16 = 0; b.run(4000); assert(b.count('Status') <= n + 3);
+    // 每 5 秒改變一次，也不會比 20 秒更密
+    n = b.count('Status'); for (let i = 0; i < 24; i++) { b.level.P16 = i % 2; b.run(5000); } assert(b.count('Status') - n <= 6);
+    const off = boot(); off.setTime(12, 0); off.level.P1 = 1; off.run(MIN); assert.equal(off.count('Status'), 0);
+});
 test('重新開機後不會重做同一則指令', () => {
     const store = {}, b = linked(12 * 60, { store }), [, , f] = remote(b, 'F,1'); assert.equal(b.opened, 2);
     const again = linked(12 * 60, { store }); again.command(`${f[4]},F,1`); again.run(1000);
