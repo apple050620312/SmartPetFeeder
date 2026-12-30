@@ -220,6 +220,28 @@ test('連網時設定畫面不問現在時間，改餐次可當天展示', () =>
     assert.equal(b.count('14:05,Meal,2'), 1);
 });
 
+test('校時後時間突然大幅跳動時不採用，也不會提早餵食', () => {
+    const b = online(6 * 60 + 30); b.run(MIN); const good = b.module;
+    b.module = wifi(7 * 60 + 30);  // 之後的校時都快一小時
+    const asked = () => b.sent.filter(x => x.startsWith('AT+TCP_Client')).length, before = asked();
+    b.run(75 * MIN);
+    assert(asked() > before); assert.equal(b.opened, 0); assert(['07:45', '07:46'].includes(b.now()));
+    b.module = good; b.run(20 * MIN); assert.equal(b.count('08:00,Meal,2'), 1);
+});
+
+test('手動時間設錯，連網校正後防重複仍有效', () => {
+    const b = boot({ ssid: 'home' }); b.setTime(7, 59); b.run(5 * MIN); assert.equal(b.opened, 2);
+    b.module = (s, x) => wifi(13 * 60 - Math.floor(x.t / MIN))(s, x);
+    b.run(5 * MIN); assert.equal(b.eval('Clock.fromNetwork()'), true);
+    b.press('A'); assert.equal(b.count('Refused'), 1); assert.equal(b.opened, 2);
+});
+
+test('時間早於已存紀錄時不覆蓋紀錄', () => {
+    const store = {}; let b = online(8 * 60 - 2, { store }); b.run(4 * MIN); const meal = store.meal;
+    b = boot({ ssid: 'home', store, module: wifi(8 * 60, 20) }); b.run(MIN);
+    assert.equal(store.meal, meal);
+});
+
 test('校時結果晚到、跨日與錯誤資料', () => {
     const b = boot(), parse = s => b.eval(`Net.parseTime(${JSON.stringify(s)})`);
     const want = (Date.UTC(2026, 11, 31, 7, 5) - Date.UTC(2000, 0, 1)) / 1000;

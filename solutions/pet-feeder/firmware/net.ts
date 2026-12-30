@@ -19,7 +19,7 @@ namespace Net {
     let failures = 0
     let uploadAt = 0
     let queue: number[][] = []
-    let onTime: (seconds: number) => void = null
+    let onTime: (seconds: number) => boolean = null  // 回傳 false 代表時間不合理
 
     function go(next: Step) {
         step = next
@@ -45,8 +45,7 @@ namespace Net {
         if (step != Step.Timing || gotTime) return
         const t = parseTime(line)
         if (t < 0) return
-        gotTime = true
-        onTime(t)
+        gotTime = onTime(t)
     }
 
     function listen() {
@@ -59,7 +58,7 @@ namespace Net {
         })
     }
 
-    export function begin(handler: (seconds: number) => void) {
+    export function begin(handler: (seconds: number) => boolean) {
         onTime = handler
         if (WIFI_SSID != "") go(Step.PullUp)
     }

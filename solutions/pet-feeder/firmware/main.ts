@@ -16,6 +16,7 @@ const KNOCK_MG = 500             // 撞擊靈敏度，越小越敏感
 const KNOCK_HOLD_MS = 3000       // 被碰撞或抓扒後，要穩定多久才出料
 const TOUCH_STUCK_MS = 30000     // 觸摸訊號持續這麼久就當作沒接或故障，不再理會
 const WAIT_SAFE_MS = 10000       // 出料中途遇到異常，最多等多久
+const MAX_DRIFT_MINUTES = 5      // 連網校時後，再次校時最多允許差多少
 const STATUS_EVERY_MS = 600000   // 每 10 分鐘上傳一次狀態
 
 // ---- 腳位，與 README 的接線表一致。P8、P15 由 Wi-Fi 模組使用 ----
@@ -44,6 +45,7 @@ let touchAt = 0
 let lastAlarm = -60000
 let blockedSlot = -1
 let statusAt = 0
+let fedAt = -1      // 這次開機後最近一次出料的 runningTime，-1 表示沒有
 let shown = ""
 let announced = false  // 第一次連上網時是否已上傳狀態
 
@@ -196,6 +198,7 @@ function feed(kind: Kind) {
     const done = dispense()
     if (done > 0) {
         plan.fed(Clock.now())
+        fedAt = input.runningTime()
         countToday(done)
         save()
     }
@@ -335,12 +338,14 @@ function restore(now: number) {
         todayAt = settings.readNumber("day")
     } else {
         plan.restart(now)
-        save()
+        // 紀錄比現在還晚，可能是這次的時間有錯，先不覆蓋
+        if (meal <= now) save()
     }
 }
 
-// 每次從網路取得時間時執行
-function networkTime(seconds: number) {
+// 每次從網路取得時間時執行。NIST 的回應沒有加密驗證，時間突然跳太多就不採用
+function networkTime(seconds: number): boolean {
+    if (Clock.fromNetwork() && Math.abs(Math.idiv(seconds, 60) - Clock.now()) > MAX_DRIFT_MINUTES) return false
     const first = !Clock.isSet()
     const by = Clock.setNetwork(seconds)
     const now = Clock.now()
@@ -348,12 +353,15 @@ function networkTime(seconds: number) {
         restore(now)
     } else {
         plan.shift(by)
+        // 用實際經過的時間重算，時鐘改變不會讓防重複失效
+        if (fedAt != -1 && plan.lastFeed >= 0) plan.lastFeed = now - Math.idiv(Clock.since(fedAt), 60000)
         todayAt += Math.idiv(by, 1440)
     }
     if (!announced) {
         announced = true
         record(Kind.Status, 0)
     }
+    return true
 }
 
 pins.setAudioPinEnabled(false)  // V2 的聲音預設也會送到 P0，會干擾伺服馬達
